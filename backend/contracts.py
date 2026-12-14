@@ -51,6 +51,7 @@ class SQLFlags(BaseModel):
 
     is_duplicate: bool = False
     duplicate_bill_id: int | None = None
+    duplicate_source: Literal["bills", "claims_history"] | None = None
     daily_meal_total: Decimal = Field(default=Decimal("0.00"), ge=0)
     daily_meal_limit: Decimal = Field(default=Decimal("800.00"), ge=0)
     meal_cap_exceeded: bool = False

@@ -287,3 +287,7 @@ def extract_bill_from_bytes(data: bytes, filename: str = "bill.txt") -> Extracte
         text = data.decode("latin-1", errors="replace")
 
     return extract_bill_from_text(text, sha256_override=file_hash, ocr_used=False)
+
+
+# Alias expected by backend.api.services and eval.run_eval
+extract_bill = extract_bill_from_bytes

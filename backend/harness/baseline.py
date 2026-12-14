@@ -47,3 +47,12 @@ def evaluate_baseline(claim: ClaimForm, bill: ExtractedBill) -> ClaimDecision:
         reason="Baseline: passed simple amount threshold.",
         model_version="baseline-regex-v1",
     )
+
+
+def decide(
+    bill: ExtractedBill,
+    claim: ClaimForm,
+    flags: object | None = None,
+) -> ClaimDecision:
+    """Adapter signature expected by `eval.run_eval`."""
+    return evaluate_baseline(claim, bill)

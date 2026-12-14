@@ -328,3 +328,34 @@ class ClaimHarness:
                 repair_count=state.get("repair_count", 0),
             )
         }
+
+
+def run_pipeline(bill: ExtractedBill, claim: ClaimForm, flags: SQLFlags) -> ClaimDecision:
+    """Entrypoint expected by `backend.api.services` and `eval.run_eval`."""
+    import os
+    from pathlib import Path
+    from backend.db.queries import get_connection
+    from backend.ingestion.embedder import embed_text
+    from backend.ingestion.policy_parser import parse_policy_markdown
+    from backend.retrieval.hybrid_retriever import InMemoryHybridRetriever, PostgresHybridRetriever
+
+    db_url = os.getenv("DATABASE_URL", "")
+    retriever: RuleRetriever
+    if db_url:
+        try:
+            with get_connection(db_url) as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1;")
+            retriever = PostgresHybridRetriever(
+                conn_factory=lambda: get_connection(db_url),
+                embed_fn=embed_text,
+            )
+        except Exception:
+            rules = parse_policy_markdown(Path("data/policy.md").read_text(encoding="utf-8"))
+            retriever = InMemoryHybridRetriever(rules)
+    else:
+        rules = parse_policy_markdown(Path("data/policy.md").read_text(encoding="utf-8"))
+        retriever = InMemoryHybridRetriever(rules)
+
+    harness = ClaimHarness(retriever=retriever)
+    return harness.evaluate(claim, bill, flags)

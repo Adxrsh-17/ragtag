@@ -139,7 +139,7 @@ class PostgresHybridRetriever:
             JOIN policy_versions pv ON pv.id = pr.version_id
             WHERE pr.is_active = true
               AND pr.tsv @@ plainto_tsquery('english', %s)
-              AND (%s IS NULL OR pr.category IN (%s, 'general', 'duplicate', 'documentation'))
+              AND (%s::text IS NULL OR pr.category IN (%s::text, 'general', 'duplicate', 'documentation'))
             ORDER BY score DESC
             LIMIT %s;
         """
@@ -168,7 +168,7 @@ class PostgresHybridRetriever:
             JOIN policy_versions pv ON pv.id = pr.version_id
             WHERE pr.is_active = true
               AND pr.embedding IS NOT NULL
-              AND (%s IS NULL OR pr.category IN (%s, 'general', 'duplicate', 'documentation'))
+              AND (%s::text IS NULL OR pr.category IN (%s::text, 'general', 'duplicate', 'documentation'))
             ORDER BY pr.embedding <=> %s::vector
             LIMIT %s;
         """
