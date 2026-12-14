@@ -1,0 +1,151 @@
+"""Run the baseline and the LangGraph pipeline on a labelled split.
+
+Usage:
+  python -m eval.run_eval --split dev
+  python -m eval.run_eval --split test --final      # sealed set: run ONCE
+
+Input: data/splits/<split>.jsonl written by scripts/split_data.py. One JSON object per line:
+  claim_id, category, employee_id, grade, trip_purpose, travel_start, travel_end,
+  manager_note?, bill_file (path relative to the repo) , expected_decision, expected_rule_id?
+Output: eval/results/<split>_<system>.csv with columns claim_id,decision,rule_id,reason
+  plus eval/results/<split>_report.json with metrics (dev only; the sealed set's
+  labels are scored by the organisers).
+"""
+import argparse
+import csv
+import json
+import sys
+from pathlib import Path
+
+from eval.metrics import summarize
+
+ROOT = Path(__file__).resolve().parent.parent
+SPLIT_DIR = ROOT / "data" / "splits"
+RESULT_DIR = ROOT / "eval" / "results"
+PREDICTION_FIELDS = ["claim_id", "decision", "rule_id", "reason"]
+REQUIRED_FIELDS = {
+    "claim_id", "employee_id", "grade", "trip_purpose", "travel_start", "travel_end",
+    "bill_file", "expected_decision",
+}
+
+
+class EvalError(Exception):
+    pass
+
+
+def load_split(path: Path) -> list[dict]:
+    if not path.exists():
+        raise EvalError(f"Split file not found: {path}. Run scripts/split_data.py first.")
+    records = []
+    with path.open(encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise EvalError(f"{path}:{lineno} is not valid JSON: {exc}") from exc
+            missing = REQUIRED_FIELDS - rec.keys()
+            if missing:
+                raise EvalError(f"{path}:{lineno} missing fields: {sorted(missing)}")
+            records.append(rec)
+    if not records:
+        raise EvalError(f"{path} contains no records.")
+    return records
+
+
+def write_predictions(path: Path, rows: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=PREDICTION_FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _load_systems():
+    """Import lazily so `--help` and the pure helpers work before P1/P2 merge."""
+    try:
+        from backend.db import queries
+        from backend.harness import baseline, graph
+        from backend.ingestion import bill_extractor
+    except ImportError as exc:
+        raise EvalError(f"Pipeline modules are not available yet: {exc}") from exc
+    return queries, baseline, graph, bill_extractor
+
+
+def _claim_form(rec: dict):
+    from backend.contracts import ClaimForm
+    return ClaimForm(
+        employee_id=rec["employee_id"], grade=rec["grade"], trip_purpose=rec["trip_purpose"],
+        travel_start=rec["travel_start"], travel_end=rec["travel_end"],
+        manager_note=rec.get("manager_note"),
+    )
+
+
+def _decide_all(records: list[dict]) -> dict[str, list[dict]]:
+    queries, baseline, graph, extractor = _load_systems()
+    out: dict[str, list[dict]] = {"baseline": [], "pipeline": []}
+    for rec in records:
+        claim = _claim_form(rec)
+        bill_path = ROOT / rec["bill_file"]
+        bill = extractor.extract_bill(bill_path.read_bytes(), bill_path.name)
+        flags = queries.compute_sql_flags(claim, bill)
+        for system, decide in (("baseline", baseline.decide), ("pipeline", graph.run_pipeline)):
+            try:
+                d = decide(bill, claim, flags)
+                row = {"decision": d.decision, "rule_id": d.rule_id, "reason": d.reason}
+            except Exception as exc:  # fail closed per claim; record it, keep going
+                row = {"decision": "needs_more_info", "rule_id": "ERR",
+                       "reason": f"{system} failed: {type(exc).__name__}"}
+            out[system].append({"claim_id": rec["claim_id"], **row})
+    return out
+
+
+def _score(records: list[dict], predictions: list[dict]) -> dict:
+    by_id = {p["claim_id"]: p for p in predictions}
+    rows = [
+        {
+            "claim_id": r["claim_id"], "category": r.get("category"),
+            "expected_decision": r["expected_decision"],
+            "expected_rule_id": r.get("expected_rule_id"),
+            "predicted_decision": by_id[r["claim_id"]]["decision"],
+            "predicted_rule_id": by_id[r["claim_id"]]["rule_id"],
+        }
+        for r in records
+    ]
+    return summarize(rows)
+
+
+def run(split: str, final: bool, force: bool) -> int:
+    if split == "test" and not final:
+        raise EvalError("The sealed test set is run once, after feature freeze. Pass --final to confirm.")
+    records = load_split(SPLIT_DIR / f"{split}.jsonl")
+    pipeline_file = RESULT_DIR / f"{split}_pipeline.csv"
+    if split == "test" and pipeline_file.exists() and not force:
+        raise EvalError(f"{pipeline_file} already exists; the sealed set is run once. Use --force to override.")
+    predictions = _decide_all(records)
+    for system, rows in predictions.items():
+        write_predictions(RESULT_DIR / f"{split}_{system}.csv", rows)
+    if split != "test":  # sealed labels must not be used to guide tuning
+        report = {s: _score(records, rows) for s, rows in predictions.items()}
+        (RESULT_DIR / f"{split}_report.json").write_text(json.dumps(report, indent=2))
+        print(json.dumps(report, indent=2))
+    print(f"Wrote predictions to {RESULT_DIR}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    parser.add_argument("--split", choices=["dev", "test"], required=True)
+    parser.add_argument("--final", action="store_true", help="confirm a sealed test run")
+    parser.add_argument("--force", action="store_true", help="overwrite an existing sealed run")
+    args = parser.parse_args(argv)
+    try:
+        return run(args.split, args.final, args.force)
+    except EvalError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
