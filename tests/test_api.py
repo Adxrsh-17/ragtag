@@ -191,8 +191,9 @@ def test_policy_ingest_rejects_unsupported_type(client):
     assert r.status_code == 415
 
 
-def test_default_services_fail_closed_before_teammate_modules_exist():
+def test_default_services_fail_closed_before_teammate_modules_exist(monkeypatch):
     """Real PipelineServices must never raise from /health; it reports unavailable."""
     from backend.api.services import PipelineServices
+    monkeypatch.setenv("DATABASE_URL", "")
     result = PipelineServices().health()
     assert result.status == "unavailable"

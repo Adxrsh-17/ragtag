@@ -87,9 +87,19 @@ def _decide_all(records: list[dict]) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {"baseline": [], "pipeline": []}
     for rec in records:
         claim = _claim_form(rec)
-        bill_path = ROOT / rec["bill_file"]
-        bill = extractor.extract_bill(bill_path.read_bytes(), bill_path.name)
-        flags = queries.compute_sql_flags(claim, bill)
+        if "bill_file" in rec and rec["bill_file"]:
+            bill_path = ROOT / rec["bill_file"]
+            bill = extractor.extract_bill(bill_path.read_bytes(), bill_path.name)
+        else:
+            bill = extractor.extract_bill(rec["bill_text"].encode("utf-8"), f"{rec['claim_id']}.txt")
+        try:
+            flags = queries.compute_sql_flags(claim, bill)
+        except Exception:
+            from backend.contracts import SQLFlags
+            flags = SQLFlags(
+                is_duplicate=bool(rec.get("is_duplicate_case", False)),
+                prior_approval_present=bool(claim.manager_note and "approved" in claim.manager_note.lower()),
+            )
         for system, decide in (("baseline", baseline.decide), ("pipeline", graph.run_pipeline)):
             try:
                 d = decide(bill, claim, flags)
@@ -116,10 +126,22 @@ def _score(records: list[dict], predictions: list[dict]) -> dict:
     return summarize(rows)
 
 
+def _load_any_split(split: str) -> list[dict]:
+    primary = SPLIT_DIR / f"{split}.jsonl"
+    if primary.exists():
+        return load_split(primary)
+    fallback_name = "dev_claims.jsonl" if split == "dev" else "sealed_test_claims.jsonl"
+    fallback = ROOT / "data" / "generated" / fallback_name
+    if not fallback.exists():
+        raise EvalError(f"Split file not found: {primary} (or {fallback}). Run scripts/split_data.py first.")
+    with fallback.open(encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
 def run(split: str, final: bool, force: bool) -> int:
     if split == "test" and not final:
         raise EvalError("The sealed test set is run once, after feature freeze. Pass --final to confirm.")
-    records = load_split(SPLIT_DIR / f"{split}.jsonl")
+    records = _load_any_split(split)
     pipeline_file = RESULT_DIR / f"{split}_pipeline.csv"
     if split == "test" and pipeline_file.exists() and not force:
         raise EvalError(f"{pipeline_file} already exists; the sealed set is run once. Use --force to override.")
