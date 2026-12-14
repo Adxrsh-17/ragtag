@@ -1,0 +1,10 @@
+# Pinned for reproducible builds. P2 appends harness/ingestion deps
+# (langgraph, docling, google-genai, groq, ...) in their own PR section below.
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+python-multipart==0.0.20
+psycopg[binary,pool]==3.2.3
+pgvector==0.3.6
+httpx==0.28.1
+pytest==8.3.4
