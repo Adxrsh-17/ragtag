@@ -16,6 +16,7 @@ from typing import Any, Protocol, TypedDict, cast
 
 from backend.contracts import ClaimDecision, ClaimForm, ExtractedBill, PolicyRule, SQLFlags
 from backend.harness.llm import LLMClient, LLMUnavailableError, build_decision_prompt
+from backend.ingestion.bill_extractor import sanitize_untrusted_text
 
 
 class RuleRetriever(Protocol):
@@ -226,14 +227,17 @@ class ClaimHarness:
     def _node_retrieve_rules(self, state: HarnessState) -> dict[str, Any]:
         claim = state["claim"]
         bill = state["bill"]
+        safe_purpose = sanitize_untrusted_text(claim.trip_purpose)
+        safe_note = sanitize_untrusted_text(claim.manager_note or "")
+        safe_bill_text = sanitize_untrusted_text(bill.raw_text[:300])
         query = (
-            f"{bill.category} {claim.trip_purpose} {claim.grade} "
-            f"amount {bill.amount} {claim.manager_note or ''} {bill.raw_text[:300]}"
+            f"{bill.category} {safe_purpose} {claim.grade} "
+            f"amount {bill.amount} {safe_note} {safe_bill_text}"
         )
-        rules = self.retriever.search(query=query, category=bill.category, top_k=5)
+        rules = self.retriever.search(query=query, category=bill.category, top_k=8)
         if not rules:
             # 1 query rewrite with broader category-only query
-            rules = self.retriever.search(query=f"{bill.category} reimbursement policy", category=None, top_k=5)
+            rules = self.retriever.search(query=f"{bill.category} reimbursement policy", category=None, top_k=8)
         return {"rules": rules}
 
     def _node_generate_decision(self, state: HarnessState) -> dict[str, Any]:

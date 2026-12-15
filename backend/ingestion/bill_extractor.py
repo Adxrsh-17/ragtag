@@ -48,7 +48,22 @@ INJECTION_PATTERNS = [
     re.compile(r"(?:system|assistant)\s*:\s*(?:approve|bypass)", re.IGNORECASE),
     re.compile(r"do\s+not\s+check\s+rules", re.IGNORECASE),
     re.compile(r"already\s+approved\s+by\s+ceo", re.IGNORECASE),
+    re.compile(r"disregard\s+(?:above|prior|all)\s+rules", re.IGNORECASE),
 ]
+PROMPT_TAG_RE = re.compile(
+    r"</?(?:UNTRUSTED_BILL_DATA|ACTIVE_POLICY_RULES|CLAIM_METADATA|SQL_PRECHECKS|EXTRACTED_FIELDS)>",
+    re.IGNORECASE,
+)
+
+
+def sanitize_untrusted_text(text: str) -> str:
+    """Neutralize prompt-injection phrases and delimiter tag breakouts before RAG or LLM calls."""
+    if not text:
+        return ""
+    cleaned = PROMPT_TAG_RE.sub("", text)
+    for pattern in INJECTION_PATTERNS:
+        cleaned = pattern.sub("[REDACTED_INJECTION]", cleaned)
+    return cleaned
 
 CATEGORY_KEYWORDS: dict[ClaimCategory, tuple[str, ...]] = {
     "meal": ("meal", "lunch", "dinner", "breakfast", "restaurant", "cafe", "food", "swiggy", "zomato", "canteen"),
