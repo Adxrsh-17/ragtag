@@ -1,41 +1,105 @@
-# Expense Claim Checker (Track A)
+# Expense Claim Checker — Track A (LLM / RAG)
 
-Checks an expense bill against a numbered reimbursement policy and returns
-`approve`, `reject` or `needs_more_info` with a cited rule ID and a one-line reason.
-When evidence is weak or a dependency fails, it returns `needs_more_info` or a 503. It never returns an unverified approval.
+**ValueHealth AI · AI/ML Intern Hiring Hackathon · Amrita Campus**  
+**Team:** Adarsh Pradeep, Deepak
 
-## Run
+---
+
+## Problem Statement
+Employees submit expense bills (meals, cabs, hotels, and train travel) alongside a claim form (`employee_id`, `grade`, `trip_purpose`, `travel_start`, `travel_end`, `manager_note`). A finance reviewer normally checks every bill manually against a numbered reimbursement policy.
+
+This system automates that reviewer as a production-grade, fail-closed pipeline that:
+1. **Extracts** structured bill fields (`vendor`, `bill_number`, `bill_date`, `amount`, `category`, `gst_number`) from text or PDF bills without guessing missing or unclear values.
+2. **Enforces cross-claim & duplicate rules in PostgreSQL** (`SUM() OVER (PARTITION BY employee_id, bill_date)` for daily meal caps and a partial `UNIQUE` index on `(vendor, bill_number, bill_date, amount)`).
+3. **Decides** `approve`, `reject`, or `needs_more_info` with a cited policy rule ID and one-line reason, storing every decision and audit record in a single ACID transaction.
+
+---
+
+## Architecture & Workflow
+
+```mermaid
+flowchart TD
+    A["Bill (Text / PDF) + ClaimForm"] --> B["1. Extract & Sanitize<br/>(Docling / pypdf + prompt-injection sanitizer)"]
+    B --> C["2. PostgreSQL Pre-Checks<br/>(UNIQUE duplicate index + SUM OVER daily meal cap)"]
+    C --> D{"Evidence Gate"}
+    D -- "Duplicate / Meal Cap Exceeded / Hotel > ₹4,000 / Missing Fields" --> H["Deterministic Decision<br/>(reject or needs_more_info)"]
+    D -- "Needs Policy Reasoning" --> E["3. Hybrid Policy Retrieval<br/>(pgvector HNSW + Postgres tsvector FTS + RRF)"]
+    E --> F["4. CRAG Self-Grader<br/>(Verify category + general rules; 1 rewrite if missing)"]
+    F --> G["5. LLM Decision<br/>(Gemini gemini-3.5-flash-lite -> Groq fallback)"]
+    G --> I{"6. Post-LLM Verifier<br/>(Valid rule_id + R02/R07/R08/R09/R10 invariants)"}
+    I -- "Pass" --> J["7. ACID Commit<br/>(decisions + audit_logs)"]
+    I -- "Fail (<= 1 repair)" --> G
+    I -- "Fail (> 1 repair / LLM down)" --> K["Fail-Closed<br/>(needs_more_info)"]
+    H --> J
+    K --> J
+```
+
+### Key Design Choices
+- **Unified PostgreSQL 16 + `pgvector`:** Enforces relational integrity, `CHECK` constraints, `JSONB` raw bill storage (`idx_bills_raw_gin`), cross-claim window functions, duplicate-bill unique indexing, and hybrid vector + full-text rule retrieval in one ACID store.
+- **Fail-Closed Verification:** Missing/unclear bill fields, unverified citations, or LLM outages never produce an unverified `approve` — they route safely to `needs_more_info`.
+
+---
+
+## Results
+
+### Evaluation Summary (vs. Simple Regex/Threshold Baseline)
+
+| Split | Metric | Baseline | Our Pipeline | Improvement |
+|---|---|---|---|---|
+| **Dev (`n = 65`)** | **Decision Accuracy** *(95% Wilson CI)* | 72.3% (`47/65`) | **96.9% (`63/65`)** *(0.8946–0.9915)* | **+24.6 pts** |
+| | **Rule Citation Accuracy** *(95% Wilson CI)* | 33.8% (`22/65`) | **93.8% (`61/65`)** *(0.8522–0.9758)* | **+60.0 pts** |
+| | **Macro-F1** | — | **0.9659** | — |
+| | **Unsafe Approvals** | 16 | **0** (`0.0%`) | **-100%** |
+| **Sealed Test (`n = 35`)** | **Decision Accuracy** | 65.7% (`23/35`) | **91.4% (`32/35`)** | **+25.7 pts** |
+| | **Rule Citation Accuracy** | 22.9% (`8/35`) | **94.3% (`33/35`)** | **+71.4 pts** |
+| | **Unsafe Approvals** | 12 | **1** | **-91.7%** |
+
+### Data-Layer & Runtime Verification
+- **Automated Tests:** **68 passed** in Docker (`tests/test_api.py`, `tests/test_data_sql.py`, `tests/test_eval.py`, `tests/test_rules.py`).
+- **Retrieval (`PostgresHybridRetriever`, `n = 65` DEV):** `Recall@3 = 87.7%` (`57/65`), `Recall@5 = 95.4%` (`62/65`).
+- **`EXPLAIN (ANALYZE, BUFFERS)` on 50,000-row `claims_history`:** See [docs/data-model.md](docs/data-model.md) for full before/after plans (`idx_hist_emp_date` and `idx_hist_dup`).
+
+---
+
+## Quickstart (One-Command Setup)
+
 ```bash
-cp .env.example .env     # add GEMINI_API_KEY and GROQ_API_KEY
+cp .env.example .env     # add GEMINI_API_KEY and/or GROQ_API_KEY
 docker compose up --build
 ```
-API at http://localhost:8000, OpenAPI docs at http://localhost:8000/docs.
 
+Load synthetic data (100 claims, 50,000 history rows, sealed 35-claim split, and active policy):
+```bash
+docker compose exec api python -m scripts.generate_data
+docker compose exec api python -m scripts.split_data
+docker compose exec api python -m scripts.load_db
+```
+
+API at http://localhost:8000 · OpenAPI docs at http://localhost:8000/docs:
 ```bash
 curl localhost:8000/health
 curl localhost:8000/version
 curl -X POST localhost:8000/policy/ingest -F file=@data/policy.md
 curl -X POST localhost:8000/claims/evaluate \
-  -F employee_id=E101 -F grade=G4 -F trip_purpose="Client visit" \
-  -F travel_start=2025-03-03 -F travel_end=2025-03-05 \
-  -F bill=@path/to/bill.pdf
+  -F employee_id=E101 -F grade=L2 -F trip_purpose="Client visit" \
+  -F travel_start=2026-12-10 -F travel_end=2026-12-12 \
+  -F bill=@path/to/bill.txt
 ```
 
-## Test and evaluate
+## Test & Evaluate
 ```bash
-pytest
-python -m eval.run_eval --split dev
+docker compose exec api pytest -v
+docker compose exec api python -m eval.run_eval --split dev
 ```
-See [docs/runbook.md](docs/runbook.md) and [docs/evaluation.md](docs/evaluation.md).
 
-## Layout
+## Repository Layout & Docs
 | Path | Contents |
 |---|---|
-| `backend/api/` | FastAPI app, upload validation, service seam |
-| `backend/contracts.py` | Shared Pydantic models |
-| `backend/db/`, `scripts/`, `data/` | Schema, SQL checks, synthetic data, policy |
-| `backend/ingestion/`, `backend/retrieval/`, `backend/harness/` | Extraction, hybrid retrieval, decision graph |
-| `eval/` | Baseline vs pipeline evaluation and error analysis |
-| `docs/` | API reference, runbook, evaluation, architecture, data model |
-
-Further reading: [API reference](docs/api-reference.md), [AI usage](AI_USAGE.md).
+| `backend/api/` | FastAPI routes (`/health`, `/version`, `/policy/ingest`, `/claims/evaluate`, `/claims/{id}`) |
+| `backend/contracts.py` | Shared Pydantic contracts (`ClaimForm`, `ExtractedBill`, `SQLFlags`, `ClaimDecision`) |
+| `backend/db/` | PostgreSQL schema, indexes, partitioning demo, and parameterized SQL queries |
+| `backend/ingestion/`, `backend/retrieval/`, `backend/harness/` | Extraction/sanitization, hybrid `pgvector` + FTS retrieval, LangGraph + verifier |
+| `scripts/` | Seeded synthetic data generator, sealed test splitter, and DB loader |
+| `eval/` | Baseline vs. pipeline evaluation runner and error analysis |
+| `docs/` | [Architecture](docs/architecture.md), [Data model](docs/data-model.md), [API reference](docs/api-reference.md), [Evaluation](docs/evaluation.md), [Runbook](docs/runbook.md) |
+| Root Docs | [DATA.md](DATA.md), [AI_USAGE.md](AI_USAGE.md) |
