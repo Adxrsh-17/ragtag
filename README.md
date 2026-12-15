@@ -1,5 +1,12 @@
 # Expense Claim Checker — Track A (LLM / RAG)
 
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-StateGraph-7C3AED)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![Tests](https://img.shields.io/badge/Tests-68%20Passed-16A34A)
+
 **ValueHealth AI · AI/ML Intern Hiring Hackathon · Amrita Campus**  
 **Team:** Adarsh Pradeep, Deepak
 
@@ -17,6 +24,11 @@ This system automates that reviewer as a production-grade, fail-closed pipeline 
 
 ## Architecture & Workflow
 
+![Expense Claim Checker Architecture](docs/assets/architecture.png)
+
+<details>
+<summary>Interactive Mermaid Flow</summary>
+
 ```mermaid
 flowchart TD
     A["Bill (Text / PDF) + ClaimForm"] --> B["1. Extract & Sanitize<br/>(Docling / pypdf + prompt-injection sanitizer)"]
@@ -33,6 +45,8 @@ flowchart TD
     H --> J
     K --> J
 ```
+
+</details>
 
 ### Key Design Choices
 - **Unified PostgreSQL 16 + `pgvector`:** Enforces relational integrity, `CHECK` constraints, `JSONB` raw bill storage (`idx_bills_raw_gin`), cross-claim window functions, duplicate-bill unique indexing, and hybrid vector + full-text rule retrieval in one ACID store.
