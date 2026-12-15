@@ -15,6 +15,7 @@ import argparse
 import csv
 import json
 import sys
+import time
 from pathlib import Path
 
 from eval.metrics import summarize
@@ -82,10 +83,15 @@ def _claim_form(rec: dict):
     )
 
 
-def _decide_all(records: list[dict]) -> dict[str, list[dict]]:
+def _decide_all(records: list[dict], delay_s: float = 0.8) -> dict[str, list[dict]]:
     queries, baseline, graph, extractor = _load_systems()
     out: dict[str, list[dict]] = {"baseline": [], "pipeline": []}
-    for rec in records:
+    seen_bill_keys: set[tuple[str | None, str | None, str | None, str | None]] = set()
+    seen_sha: set[str] = set()
+    meal_totals: dict[tuple[str, str], object] = {}
+    from decimal import Decimal
+
+    for idx, rec in enumerate(records):
         claim = _claim_form(rec)
         if "bill_file" in rec and rec["bill_file"]:
             bill_path = ROOT / rec["bill_file"]
@@ -100,6 +106,41 @@ def _decide_all(records: list[dict]) -> dict[str, list[dict]]:
                 is_duplicate=bool(rec.get("is_duplicate_case", False)),
                 prior_approval_present=bool(claim.manager_note and "approved" in claim.manager_note.lower()),
             )
+
+        # Accumulate batch SQL state when DB is empty so duplicate & cumulative meal cap fire
+        comp_key = (
+            bill.vendor,
+            bill.bill_number,
+            bill.bill_date.isoformat() if bill.bill_date else None,
+            str(bill.amount) if bill.amount is not None else None,
+        )
+        is_batch_dup = (
+            (bill.bill_sha256 in seen_sha)
+            or (None not in comp_key and comp_key in seen_bill_keys)
+        )
+        if is_batch_dup and not flags.is_duplicate:
+            flags = flags.model_copy(update={"is_duplicate": True})
+
+        if bill.category == "meal" and bill.bill_date is not None and bill.amount is not None:
+            mkey = (claim.employee_id, bill.bill_date.isoformat())
+            prev_total = meal_totals.get(mkey, Decimal("0.00"))
+            effective_prev = max(flags.daily_meal_total, prev_total)
+            projected = effective_prev + bill.amount
+            flags = flags.model_copy(
+                update={
+                    "daily_meal_total": effective_prev,
+                    "meal_cap_exceeded": projected > flags.daily_meal_limit,
+                }
+            )
+            if not flags.is_duplicate:
+                meal_totals[mkey] = projected
+
+        if not flags.is_duplicate:
+            if bill.bill_sha256:
+                seen_sha.add(bill.bill_sha256)
+            if None not in comp_key:
+                seen_bill_keys.add(comp_key)
+
         for system, decide in (("baseline", baseline.decide), ("pipeline", graph.run_pipeline)):
             try:
                 d = decide(bill, claim, flags)
@@ -108,6 +149,9 @@ def _decide_all(records: list[dict]) -> dict[str, list[dict]]:
                 row = {"decision": "needs_more_info", "rule_id": "ERR",
                        "reason": f"{system} failed: {type(exc).__name__}"}
             out[system].append({"claim_id": rec["claim_id"], **row})
+
+        if delay_s > 0 and idx < len(records) - 1:
+            time.sleep(delay_s)
     return out
 
 
