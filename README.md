@@ -114,6 +114,14 @@ docker compose exec api python -m eval.run_eval --split dev
 | `backend/db/` | PostgreSQL schema, indexes, partitioning demo, and parameterized SQL queries |
 | `backend/ingestion/`, `backend/retrieval/`, `backend/harness/` | Extraction/sanitization, hybrid `pgvector` + FTS retrieval, LangGraph + verifier |
 | `scripts/` | Seeded synthetic data generator, sealed test splitter, and DB loader |
-| `eval/` | Baseline vs. pipeline evaluation runner and error analysis |
+| `eval/` | Baseline vs. pipeline evaluation runner, error analysis, and predictions (`eval/results/`) |
 | `docs/` | [Architecture](docs/architecture.md), [Data model](docs/data-model.md), [API reference](docs/api-reference.md), [Evaluation](docs/evaluation.md), [Runbook](docs/runbook.md) |
 | Root Docs | [DATA.md](DATA.md), [AI_USAGE.md](AI_USAGE.md) |
+
+## Schema, Index Rationale & Known Limitations
+- **Why PostgreSQL 16 + `pgvector`:** Keeps relational constraints (`CHECK`, `UNIQUE`), `SUM() OVER` daily meal caps, `JSONB` raw bills (`idx_bills_raw_gin`), and hybrid `pgvector` HNSW + `tsvector` GIN rule retrieval in one ACID store. See [docs/data-model.md](docs/data-model.md) for `EXPLAIN (ANALYZE, BUFFERS)` before/after plans on 50,000 `claims_history` rows and the 50M-row monthly `RANGE` partitioning design.
+- **Known Limitations:** `Docling` OCR is not bundled in the slim Docker image (unreadable image/scanned PDFs fail closed to `needs_more_info`); cross-split duplicates require prior claims in Postgres `bills` when evaluating splits in isolation.
+
+## Team Contributions
+- **Adarsh Pradeep:** Bill extraction & prompt sanitization (`backend/ingestion/`), hybrid `pgvector` + FTS retrieval (`backend/retrieval/`), LangGraph harness, Gemini/Groq fallback & post-LLM verifier (`backend/harness/`), PostgreSQL schema/queries (`backend/db/`), and `tests/test_rules.py`.
+- **Deepak:** FastAPI service & validation (`backend/api/`), Docker Compose packaging (`Dockerfile`, `docker-compose.yml`), evaluation metrics & error analysis (`eval/`), and `tests/test_api.py` / `tests/test_eval.py`.

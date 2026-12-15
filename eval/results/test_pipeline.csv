@@ -1,0 +1,36 @@
+claim_id,decision,rule_id,reason
+CLM-040,reject,R08,"The meal bill contains alcohol line items, which are strictly non-reimbursable."
+CLM-042,approve,R01,Meal amount is within the daily ₹800 cap
+CLM-041,approve,R01,The meal expense is within the daily meal cap and complies with all policy rules.
+CLM-061,reject,R06,Duplicate bill detected matching an existing claim.
+CLM-081,reject,R06,Duplicate bill detected matching an existing claim.
+CLM-062,approve,R01,The meal expense is within the daily meal cap and complies with all policy requirements.
+CLM-049,reject,R06,Duplicate bill detected matching an existing claim.
+CLM-029,reject,R06,Duplicate bill detected matching an existing claim.
+CLM-039,reject,R06,Duplicate bill detected matching an existing claim.
+CLM-059,reject,R06,Duplicate bill detected matching an existing claim.
+CLM-074,approve,R02,The cab expense is for a valid direct airport/railway-station transfer and complies with policy.
+CLM-024,approve,R02,Cab ride qualifies as an airport transfer and meets eligibility criteria.
+CLM-064,approve,R02,The cab expense is for an eligible airport transfer within the approved travel dates and complies with all policy rules.
+CLM-094,approve,R02,The cab expense is for a valid direct airport transfer during an approved travel window with all required details.
+CLM-050,approve,R03,"The hotel bill is within the ₹4,000 per night cap and falls within the approved travel window."
+CLM-070,approve,R03,"The hotel bill is within the ₹4,000 per night cap and falls within the approved travel dates."
+CLM-077,approve,R04,"The train travel is for 3A class, which is an eligible class under policy rules."
+CLM-097,approve,R04,"The train ticket is for 3A class, which is eligible under the policy and falls within the travel dates."
+CLM-037,approve,R04,"The train travel is in 3A class, which is eligible under policy for approved business trips."
+CLM-027,approve,R04,The train travel is for a 3A class ticket within the approved travel dates and policy limits.
+CLM-016,needs_more_info,R03,"Hotel claim exceeds ₹4,000 per night and lacks prior approval."
+CLM-076,needs_more_info,R03,"Hotel claim exceeds ₹4,000 per night and lacks prior approval."
+CLM-086,needs_more_info,R03,"Hotel claim exceeds ₹4,000 per night and lacks prior approval."
+CLM-096,needs_more_info,R03,"Hotel claim exceeds ₹4,000 per night and lacks prior approval."
+CLM-035,reject,R02,Daytime local rides between offices or malls are rejected under cab and local ride eligibility rules.
+CLM-065,reject,R02,Daytime local cab ride not eligible for reimbursement.
+CLM-075,reject,R02,Daytime local rides between offices or malls are rejected under cab eligibility rules.
+CLM-025,approve,R02,The cab expense is valid as it is an airport transfer service within the travel dates.
+CLM-080,reject,R10,The expense is rejected because the trip purpose is personal rather than a valid business trip.
+CLM-052,reject,R01,Daily meal total (₹1040.00) exceeds the ₹800.00 daily cap.
+CLM-072,reject,R01,Daily meal total (₹1040.00) exceeds the ₹800.00 daily cap.
+CLM-063,reject,R01,Daily meal total (₹920.00) exceeds the ₹800.00 daily cap.
+CLM-003,reject,R01,Daily meal total (₹1150.00) exceeds the ₹800.00 daily cap.
+CLM-073,reject,R01,Daily meal total (₹1480.00) exceeds the ₹800.00 daily cap.
+CLM-093,reject,R01,Daily meal total (₹1150.00) exceeds the ₹800.00 daily cap.

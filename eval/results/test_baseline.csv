@@ -1,0 +1,36 @@
+claim_id,decision,rule_id,reason
+CLM-040,approve,R00,Baseline: passed simple amount threshold.
+CLM-042,approve,R00,Baseline: passed simple amount threshold.
+CLM-041,approve,R00,Baseline: passed simple amount threshold.
+CLM-061,approve,R00,Baseline: passed simple amount threshold.
+CLM-081,approve,R00,Baseline: passed simple amount threshold.
+CLM-062,approve,R00,Baseline: passed simple amount threshold.
+CLM-049,approve,R00,Baseline: passed simple amount threshold.
+CLM-029,approve,R00,Baseline: passed simple amount threshold.
+CLM-039,approve,R00,Baseline: passed simple amount threshold.
+CLM-059,approve,R00,Baseline: passed simple amount threshold.
+CLM-074,approve,R00,Baseline: passed simple amount threshold.
+CLM-024,approve,R00,Baseline: passed simple amount threshold.
+CLM-064,approve,R00,Baseline: passed simple amount threshold.
+CLM-094,approve,R00,Baseline: passed simple amount threshold.
+CLM-050,approve,R00,Baseline: passed simple amount threshold.
+CLM-070,approve,R00,Baseline: passed simple amount threshold.
+CLM-077,approve,R00,Baseline: passed simple amount threshold.
+CLM-097,approve,R00,Baseline: passed simple amount threshold.
+CLM-037,approve,R00,Baseline: passed simple amount threshold.
+CLM-027,approve,R00,Baseline: passed simple amount threshold.
+CLM-016,needs_more_info,R03,"Baseline: hotel bill exceeds ₹4,000."
+CLM-076,needs_more_info,R03,"Baseline: hotel bill exceeds ₹4,000."
+CLM-086,needs_more_info,R03,"Baseline: hotel bill exceeds ₹4,000."
+CLM-096,needs_more_info,R03,"Baseline: hotel bill exceeds ₹4,000."
+CLM-035,approve,R00,Baseline: passed simple amount threshold.
+CLM-065,approve,R00,Baseline: passed simple amount threshold.
+CLM-075,approve,R00,Baseline: passed simple amount threshold.
+CLM-025,approve,R00,Baseline: passed simple amount threshold.
+CLM-080,approve,R00,Baseline: passed simple amount threshold.
+CLM-052,approve,R00,Baseline: passed simple amount threshold.
+CLM-072,approve,R00,Baseline: passed simple amount threshold.
+CLM-063,reject,R01,Baseline: single meal bill exceeds ₹800.
+CLM-003,reject,R01,Baseline: single meal bill exceeds ₹800.
+CLM-073,reject,R01,Baseline: single meal bill exceeds ₹800.
+CLM-093,reject,R01,Baseline: single meal bill exceeds ₹800.
