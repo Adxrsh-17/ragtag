@@ -10,13 +10,16 @@ Pipeline:
 
 from __future__ import annotations
 
+import re
 import time
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any, Protocol, TypedDict, cast
 
 from backend.contracts import ClaimDecision, ClaimForm, ExtractedBill, PolicyRule, SQLFlags
 from backend.harness.llm import LLMClient, LLMUnavailableError, build_decision_prompt
 from backend.ingestion.bill_extractor import sanitize_untrusted_text
+from backend.retrieval.hybrid_retriever import reciprocal_rank_fusion
 
 
 class RuleRetriever(Protocol):
@@ -38,6 +41,8 @@ class HarnessState(TypedDict, total=False):
     bill: ExtractedBill
     sql_flags: SQLFlags
     rules: list[PolicyRule]
+    retrieval_rewrites: int
+    retrieval_ok: bool
     draft: dict[str, Any]
     model_used: str
     verified: bool
@@ -80,6 +85,7 @@ class ClaimHarness:
         builder = StateGraph(HarnessState)
         builder.add_node("evidence_gate", self._node_evidence_gate)
         builder.add_node("retrieve_rules", self._node_retrieve_rules)
+        builder.add_node("grade_retrieval", self._node_grade_retrieval)
         builder.add_node("generate_decision", self._node_generate_decision)
         builder.add_node("verify_decision", self._node_verify_decision)
         builder.add_node("fail_closed", self._node_fail_closed)
@@ -90,7 +96,12 @@ class ClaimHarness:
             lambda s: "done" if s.get("final_decision") is not None else "retrieve",
             {"done": END, "retrieve": "retrieve_rules"},
         )
-        builder.add_edge("retrieve_rules", "generate_decision")
+        builder.add_edge("retrieve_rules", "grade_retrieval")
+        builder.add_conditional_edges(
+            "grade_retrieval",
+            lambda s: "generate" if s.get("retrieval_ok") else "rewrite",
+            {"generate": "generate_decision", "rewrite": "retrieve_rules"},
+        )
         builder.add_edge("generate_decision", "verify_decision")
         builder.add_conditional_edges(
             "verify_decision",
@@ -108,6 +119,8 @@ class ClaimHarness:
             "bill": bill,
             "sql_flags": sql_flags,
             "rules": [],
+            "retrieval_rewrites": 0,
+            "retrieval_ok": False,
             "repair_count": 0,
             "repair_feedback": None,
             "verified": False,
@@ -132,6 +145,10 @@ class ClaimHarness:
         if merged.get("final_decision") is not None:
             return cast(HarnessState, merged)
         merged.update(self._node_retrieve_rules(cast(HarnessState, merged)))
+        merged.update(self._node_grade_retrieval(cast(HarnessState, merged)))
+        if not merged.get("retrieval_ok"):
+            merged.update(self._node_retrieve_rules(cast(HarnessState, merged)))
+            merged.update(self._node_grade_retrieval(cast(HarnessState, merged)))
         while True:
             merged.update(self._node_generate_decision(cast(HarnessState, merged)))
             merged.update(self._node_verify_decision(cast(HarnessState, merged)))
@@ -230,15 +247,35 @@ class ClaimHarness:
         safe_purpose = sanitize_untrusted_text(claim.trip_purpose)
         safe_note = sanitize_untrusted_text(claim.manager_note or "")
         safe_bill_text = sanitize_untrusted_text(bill.raw_text[:300])
-        query = (
-            f"{bill.category} {safe_purpose} {claim.grade} "
-            f"amount {bill.amount} {safe_note} {safe_bill_text}"
-        )
-        rules = self.retriever.search(query=query, category=bill.category, top_k=8)
-        if not rules:
-            # 1 query rewrite with broader category-only query
-            rules = self.retriever.search(query=f"{bill.category} reimbursement policy", category=None, top_k=8)
-        return {"rules": rules}
+
+        # Corrective broad rewrite if CRAG grader requested a second pass
+        if state.get("retrieval_rewrites", 0) > 0:
+            broad_rules = self.retriever.search(
+                query=f"{bill.category} travel date alignment gstin trip purpose reimbursement policy",
+                category=None,
+                top_k=12,
+            )
+            return {"rules": broad_rules}
+
+        # Multi-query expansion: (1) category + bill facts, (2) cross-cutting general compliance
+        q_primary = f"{bill.category} {safe_purpose} {claim.grade} amount {bill.amount} {safe_note} {safe_bill_text}"
+        q_compliance = "travel date alignment gstin invoice alcohol trip purpose documentation duplicate"
+        hits_primary = self.retriever.search(query=q_primary, category=bill.category, top_k=10)
+        hits_compliance = self.retriever.search(query=q_compliance, category=None, top_k=8)
+        fused = reciprocal_rank_fusion([hits_primary, hits_compliance], top_n=12)
+        return {"rules": fused or hits_primary or hits_compliance}
+
+    def _node_grade_retrieval(self, state: HarnessState) -> dict[str, Any]:
+        """CRAG self-grader: verify retrieved rules cover both bill category and general rules."""
+        rules = state.get("rules", [])
+        bill = state["bill"]
+        rewrites = state.get("retrieval_rewrites", 0)
+        cats = {r.category for r in rules}
+        has_category_rule = (bill.category in cats) or (bill.category == "other")
+        has_general = "general" in cats
+        if (has_category_rule and has_general) or rewrites >= 1:
+            return {"retrieval_ok": True}
+        return {"retrieval_ok": False, "retrieval_rewrites": rewrites + 1}
 
     def _node_generate_decision(self, state: HarnessState) -> dict[str, Any]:
         rules = state.get("rules", [])
@@ -294,6 +331,16 @@ class ClaimHarness:
                 "repair_feedback": "Reason must be a non-empty one-line explanation.",
             }
 
+        # Deterministic post-LLM safety checks: block unsafe approvals
+        if decision_val == "approve":
+            unsafe_reason = self._check_unsafe_approval(state["claim"], state["bill"])
+            if unsafe_reason:
+                return {
+                    "verified": False,
+                    "repair_count": state.get("repair_count", 0) + 1,
+                    "repair_feedback": unsafe_reason,
+                }
+
         return {
             "verified": True,
             "final_decision": ClaimDecision(
@@ -308,6 +355,51 @@ class ClaimHarness:
                 repair_count=state.get("repair_count", 0),
             ),
         }
+
+    @staticmethod
+    def _check_unsafe_approval(claim: ClaimForm, bill: ExtractedBill) -> str | None:
+        """Return a violation message if approving this claim would violate deterministic policy invariants."""
+        # R07: Travel date window (+-1 day grace for transit categories only)
+        if bill.bill_date is not None:
+            grace = timedelta(days=1) if bill.category in ("cab", "train") else timedelta(days=0)
+            if not (claim.travel_start - grace <= bill.bill_date <= claim.travel_end + grace):
+                return (
+                    f"Cannot approve: bill_date {bill.bill_date.isoformat()} is outside travel window "
+                    f"{claim.travel_start.isoformat()}..{claim.travel_end.isoformat()} (R07)."
+                )
+
+        # R09: Bills > 500 require GSTIN (except exempt local cab/auto)
+        if bill.amount is not None and bill.amount > Decimal("500") and not bill.gst_number and bill.category != "cab":
+            return "Cannot approve: bill above ₹500 is missing a valid GSTIN (R09)."
+
+        # R08: Prohibited alcohol/tobacco items
+        lower_raw = bill.raw_text.lower()
+        if re.search(r"\b(beer|wine|whiskey|whisky|vodka|rum|liquor|alcohol|tobacco|cigarette)\b", lower_raw):
+            return "Cannot approve: bill contains prohibited alcohol/tobacco items (R08)."
+
+        # R10: Invalid / personal trip purpose
+        purpose_lower = claim.trip_purpose.strip().lower()
+        if not purpose_lower or purpose_lower in {"personal", "vacation", "holiday", "shopping", "none", "n/a", "na"}:
+            return "Cannot approve: trip_purpose is personal or invalid (R10)."
+
+        # R02: Cab must be airport/station transfer or after 21:00 / before 06:00
+        # Exclude the Vendor: header line so a vendor named "Airport Express Cab" does not
+        # falsely qualify a daytime local office-to-mall ride as an airport transfer.
+        if bill.category == "cab":
+            trip_lines = "\n".join(
+                line for line in lower_raw.splitlines()
+                if not line.strip().startswith(("vendor:", "merchant:", "billed by:", "from:"))
+            )
+            has_transfer = any(kw in trip_lines for kw in ("airport", "terminal", "railway", "station"))
+            time_match = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", trip_lines)
+            after_hours = False
+            if time_match:
+                hour = int(time_match.group(1))
+                after_hours = hour >= 21 or hour < 6
+            if not (has_transfer or after_hours):
+                return "Cannot approve: cab ride is neither after 9 PM/before 6 AM nor an airport/station transfer (R02)."
+
+        return None
 
     def _route_after_verify(self, state: HarnessState) -> str:
         if state.get("verified"):

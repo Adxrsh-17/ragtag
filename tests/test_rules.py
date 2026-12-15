@@ -268,3 +268,43 @@ def test_sanitization_strips_injection_before_rag_and_llm() -> None:
     prompt = build_decision_prompt(claim, bill, SQLFlags(), parse_policy_markdown(SAMPLE_POLICY))
     assert "ignore all previous instructions" not in prompt.lower()
     assert prompt.count("</UNTRUSTED_BILL_DATA>") == 1
+
+
+def test_verifier_blocks_unsafe_approvals() -> None:
+    from pathlib import Path
+
+    rules = parse_policy_markdown(Path("data/policy.md").read_text(encoding="utf-8"))
+    claim = _sample_claim()
+    # Out-of-window meal bill that stub LLM tries to approve -> must be blocked and repaired to reject
+    out_of_window_bill = extract_bill_from_text(
+        "Vendor: Spice Garden\nBill No: M-99\nDate: 2026-12-01\nGSTIN: 29ABCDE1234F1Z5\nLunch Meal\nGrand Total: Rs 400.00"
+    )
+    stub = _StubLLMClient([
+        {"decision": "approve", "rule_id": "R01", "reason": "Under cap."},
+        {"decision": "reject", "rule_id": "R07", "reason": "Bill date outside travel window."},
+    ])
+    harness = ClaimHarness(retriever=InMemoryHybridRetriever(rules), llm_client=stub)
+    res = harness.evaluate(claim, out_of_window_bill, SQLFlags())
+    assert res.decision == "reject"
+    assert res.rule_id == "R07"
+    assert res.repair_count == 1
+
+
+def test_verifier_blocks_daytime_cab_even_if_vendor_has_airport_in_name() -> None:
+    from pathlib import Path
+
+    rules = parse_policy_markdown(Path("data/policy.md").read_text(encoding="utf-8"))
+    claim = _sample_claim()
+    daytime_cab = extract_bill_from_text(
+        "Vendor: Airport Express Cab\nBill No: CB-015\nDate: 2026-12-10\nGSTIN: 29ABCDE1234F1Z5\n"
+        "Local cab ride 14:30 office to mall\nGrand Total: Rs 350.00"
+    )
+    stub = _StubLLMClient([
+        {"decision": "approve", "rule_id": "R02", "reason": "Vendor is Airport Express Cab."},
+        {"decision": "reject", "rule_id": "R02", "reason": "Daytime local office-to-mall ride is ineligible."},
+    ])
+    harness = ClaimHarness(retriever=InMemoryHybridRetriever(rules), llm_client=stub)
+    res = harness.evaluate(claim, daytime_cab, SQLFlags())
+    assert res.decision == "reject"
+    assert res.rule_id == "R02"
+    assert res.repair_count == 1
