@@ -3,7 +3,7 @@
 ## 1. End-to-End Pipeline
 
 1. **Ingestion (`backend/ingestion/`):**
-   - `bill_extractor.py` parses uploaded text or PDF bills (using `Docling` with OCR fallback when installed, or `pypdf` fallback) into `ExtractedBill`.
+   - `bill_extractor.py` parses uploaded text or PDF bills (using `pypdf` for text PDFs and UTF-8/latin-1 text decoding; no OCR engine is bundled) into `ExtractedBill`.
    - Missing or conflicting fields (e.g., `unclear_total`, `conflicting_totals`, missing `vendor`/`bill_date`/`amount`/`gst_number`) are explicitly recorded in `missing_fields` and `extraction_warnings` rather than guessed.
    - Prompt-injection patterns inside bill text set `prompt_injection_detected = True`, and all bill text is framed strictly as untrusted data.
    - `policy_parser.py` parses numbered markdown rules (`R01`, `R02`, ...) and computes a canonical `SHA-256` hash for atomic version activation.
