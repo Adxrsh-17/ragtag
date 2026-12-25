@@ -32,7 +32,7 @@ This system automates that reviewer as a production-grade, fail-closed pipeline 
 
 ```mermaid
 flowchart TD
-    A["Bill (Text / PDF) + ClaimForm"] --> B["1. Extract & Sanitize<br/>(Docling / pypdf + prompt-injection sanitizer)"]
+    A["Bill (Text / PDF) + ClaimForm"] --> B["1. Extract & Sanitize<br/>(pypdf / text parser + prompt-injection sanitizer)"]
     B --> C["2. PostgreSQL Pre-Checks<br/>(pg_advisory_xact_lock + idx_bills_no_duplicate_norm + SUM OVER meal cap)"]
     C --> D{"Evidence Gate"}
     D -- "Duplicate / Meal Cap Exceeded / Hotel > ₹4,000 / Missing or <= 0 Amount" --> H["Deterministic Decision<br/>(reject or needs_more_info)"]
@@ -65,7 +65,7 @@ flowchart TD
 | | **Rule Citation Accuracy** *(95% Wilson CI)* | 33.8% (`22/65`) | **93.8% (`61/65`)** *(0.8522–0.9758)* | **+60.0 pts** |
 | | **Macro-F1** | — | **0.9659** | — |
 | | **Unsafe Approvals** | 16 | **0** (`0.0%`) | **-100%** |
-| **Sealed Test (`n = 35`)** | **Decision Accuracy** | 65.7% (`23/35`) | **91.4% (`32/35`)** | **+25.7 pts** |
+| **Sealed Test (`n = 35`)** | **Decision Accuracy** *(95% Wilson CI)* | 65.7% (`23/35`) | **91.4% (`32/35`)** *(0.776–0.970)* | **+25.7 pts** |
 | | **Rule Citation Accuracy** | 22.9% (`8/35`) | **94.3% (`33/35`)** | **+71.4 pts** |
 | | **Unsafe Approvals** | 12 | **1** | **-91.7%** |
 
@@ -122,7 +122,8 @@ docker compose exec api python -m eval.run_eval --split dev --no-key   # offline
 
 ## Schema, Index Rationale & Known Limitations
 - **Why PostgreSQL 16 + `pgvector`:** Keeps relational constraints (`CHECK`, `UNIQUE`), `SUM() OVER` daily meal caps, `JSONB` raw bills (`idx_bills_raw_gin`), and hybrid `pgvector` HNSW + `tsvector` GIN rule retrieval in one ACID store. See [docs/data-model.md](docs/data-model.md) for `EXPLAIN (ANALYZE, BUFFERS)` before/after plans on 50,000 `claims_history` rows and the 50M-row monthly `RANGE` partitioning design.
-- **Known Limitations:** `Docling` OCR is not bundled in the slim Docker image (unreadable image/scanned PDFs fail closed to `needs_more_info`); cross-split duplicates require prior claims in Postgres `bills` when evaluating splits in isolation.
+- **Known Limitations:** No OCR engine (`Docling`/Tesseract) is bundled in `requirements.txt` (scanned/image PDFs without extractable text fail closed to `needs_more_info` under `R05`); cross-split duplicates require prior claims in Postgres `bills` when evaluating splits in isolation; with `n = 35` sealed test claims, the 95% Wilson CI for `91.4%` spans `77.6%–97.0%` (see [docs/evaluation.md](docs/evaluation.md) for the `CLM-025` unsafe-approval root cause).
+- **Kickoff Changes:** Organiser kickoff rules `R08`–`R10` (`data/policy.md`) and data-layer normalization/concurrency migration (`001_norm_and_constraints.sql`, `pg_advisory_xact_lock`, rejected-meal exclusion) are documented in [docs/data-model.md](docs/data-model.md).
 
 ## Team Contributions
 - **Adarsh Pradeep:** Bill extraction & prompt sanitization (`backend/ingestion/`), hybrid `pgvector` + FTS retrieval (`backend/retrieval/`), LangGraph harness, Gemini/Groq fallback & post-LLM verifier (`backend/harness/`), PostgreSQL schema/queries (`backend/db/`), and `tests/test_rules.py`.

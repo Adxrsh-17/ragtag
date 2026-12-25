@@ -235,3 +235,75 @@ def test_default_services_fail_closed_before_teammate_modules_exist(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "")
     result = PipelineServices().health()
     assert result.status == "unavailable"
+
+
+def test_meal_lock_not_held_during_llm_call(monkeypatch):
+    """evaluate_with_day_lock must run decide_fn before acquiring pg_advisory_xact_lock."""
+    from contextlib import nullcontext
+    from datetime import date
+    from decimal import Decimal
+
+    from backend.contracts import ClaimDecision, ClaimForm, ExtractedBill, SQLFlags
+    from backend.db import queries
+
+    events: list[str] = []
+
+    class _FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            if "pg_advisory_xact_lock" in sql:
+                events.append("lock_acquired")
+
+        def fetchone(self):
+            return (1,)
+
+    class _FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def transaction(self):
+            events.append("tx_enter")
+            return nullcontext()
+
+        def cursor(self):
+            return _FakeCursor()
+
+    monkeypatch.setattr(queries, "get_connection", lambda *a, **kw: _FakeConn())
+    monkeypatch.setattr(queries, "compute_sql_flags", lambda *a, **kw: SQLFlags())
+    monkeypatch.setattr(queries, "_compute_sql_flags_with_conn", lambda *a, **kw: SQLFlags())
+    monkeypatch.setattr(queries, "_save_in_open_tx", lambda *a, **kw: (10, 20))
+
+    def _slow_decide(bill, claim, flags):
+        events.append("decide_fn")
+        return ClaimDecision(
+            decision="approve",
+            rule_id="R01",
+            reason="Within cap.",
+            model_version="test",
+            sql_flags=flags,
+        )
+
+    claim = ClaimForm(
+        employee_id="E1",
+        grade="L2",
+        trip_purpose="Client visit",
+        travel_start=date(2026, 12, 10),
+        travel_end=date(2026, 12, 11),
+    )
+    bill = ExtractedBill(
+        vendor="Cafe",
+        bill_number="B-1",
+        bill_date=date(2026, 12, 10),
+        amount=Decimal("200"),
+        category="meal",
+    )
+    queries.evaluate_with_day_lock(claim, bill, _slow_decide)
+    assert events.index("decide_fn") < events.index("tx_enter") < events.index("lock_acquired")

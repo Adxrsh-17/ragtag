@@ -7,7 +7,7 @@
 ## 2. Core Tables (`backend/db/schema.sql`)
 - `policy_versions` & `policy_rules`: Versioned numbered rules with `one_active_policy` partial unique index (`WHERE is_active`), `embedding vector(768)`, and generated `tsvector`.
 - `claims` & `bills`: Claim metadata + extracted bill fields, `CHECK (amount >= 0)`, `CHECK (travel_end >= travel_start)`, `raw_extracted JSONB`, generated normalized columns `vendor_norm` and `bill_number_norm` (`backend/db/migrations/001_norm_and_constraints.sql`), and `idx_bills_no_duplicate` / `idx_bills_no_duplicate_norm`.
-- Concurrency & cap accuracy: `evaluate_with_day_lock` acquires `pg_advisory_xact_lock(hashtextextended(employee_id || '|' || bill_date, 0))` so concurrent meal submissions serialize cleanly, and the daily meal cap SQL excludes previously rejected claims.
+- Concurrency & cap accuracy: `evaluate_with_day_lock` runs LLM evaluation *outside* any database lock, then acquires `pg_advisory_xact_lock(hashtextextended(employee_id || '|' || bill_date, 0))` only for the millisecond duplicate/meal-cap re-check and ACID insert, and the daily meal cap SQL excludes previously rejected claims.
 - `decisions` & `audit_logs`: Written together in a single ACID transaction via `save_claim_and_decision()`.
 - `claims_history`: 50,000-row table of past claims (2025-01-01 to 2026-08-23). It is read by `compute_sql_flags` for historical duplicate and daily-meal checks, and used for index benchmarking.
 
@@ -157,3 +157,7 @@ Reproduce: `python -m scripts.load_db`, then run the three queries above with `E
 - **Strategy:** Declarative `RANGE` partitioning on `claims_history_partitioned (bill_date)` by month.
 - **Speeds up:** Date-bounded history scans and fiscal archival (`DROP`/`DETACH PARTITION`).
 - **Trade-off:** Queries without a `bill_date` predicate scan all partitions.
+
+## 5. Kickoff Changes (Rules & Data Layer)
+- **Organiser kickoff policy rules (`data/policy.md`):** Rules `R08` (alcohol/tobacco prohibition), `R09` (GSTIN required above ₹500 for non-cab bills), and `R10` (valid business `trip_purpose`) were added on top of the base `R01`–`R07` rules and exercised in `scripts/generate_data.py` (`RARE_RULE_KINDS`).
+- **Kickoff data-layer change:** Added normalized duplicate-detection columns (`vendor_norm`, `bill_number_norm` + `idx_bills_no_duplicate_norm` in `backend/db/migrations/001_norm_and_constraints.sql`), excluded rejected claims from daily meal-cap `SUM() OVER` totals, and added two-phase `pg_advisory_xact_lock` serialization in `backend/db/queries.py`.
