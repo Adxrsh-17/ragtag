@@ -308,3 +308,122 @@ def test_verifier_blocks_daytime_cab_even_if_vendor_has_airport_in_name() -> Non
     assert res.decision == "reject"
     assert res.rule_id == "R02"
     assert res.repair_count == 1
+
+
+def test_boundary_meal_cap_800_vs_800_01() -> None:
+    rules = parse_policy_markdown(SAMPLE_POLICY)
+    claim = _sample_claim()
+    stub = _StubLLMClient([
+        {"decision": "approve", "rule_id": "R01", "reason": "Meal within ₹800 daily cap."},
+    ])
+    harness = ClaimHarness(retriever=InMemoryHybridRetriever(rules), llm_client=stub)
+
+    bill_800 = ExtractedBill(
+        vendor="Udupi Sagar",
+        bill_number="M-800",
+        bill_date=date(2026, 12, 10),
+        amount=Decimal("800.00"),
+        category="meal",
+        gst_number="29ABCDE1234F1Z5",
+        raw_text="Udupi Sagar\nDinner\nGrand Total: Rs 800.00",
+    )
+    ok = harness.evaluate(claim, bill_800, SQLFlags())
+    assert ok.decision == "approve"
+    assert ok.rule_id == "R01"
+
+    bill_800_01 = bill_800.model_copy(update={"bill_number": "M-801", "amount": Decimal("800.01")})
+    over = harness.evaluate(claim, bill_800_01, SQLFlags())
+    assert over.decision == "reject"
+    assert over.rule_id == "R01"
+
+
+def test_boundary_cab_time_20_59_vs_21_00() -> None:
+    from pathlib import Path
+
+    rules = parse_policy_markdown(Path("data/policy.md").read_text(encoding="utf-8"))
+    claim = _sample_claim()
+
+    cab_2059 = extract_bill_from_text(
+        "Vendor: City Cab\nBill No: C-2059\nDate: 2026-12-10\n"
+        "Local cab ride 20:59 office to hotel\nGrand Total: Rs 250.00"
+    )
+    stub_block = _StubLLMClient([
+        {"decision": "approve", "rule_id": "R02", "reason": "Cab ride."},
+        {"decision": "reject", "rule_id": "R02", "reason": "20:59 is before 21:00."},
+    ])
+    res_before = ClaimHarness(retriever=InMemoryHybridRetriever(rules), llm_client=stub_block).evaluate(
+        claim, cab_2059, SQLFlags()
+    )
+    assert res_before.decision == "reject"
+    assert res_before.rule_id == "R02"
+
+    cab_2100 = extract_bill_from_text(
+        "Vendor: City Cab\nBill No: C-2100\nDate: 2026-12-10\n"
+        "Local cab ride 21:00 office to hotel\nGrand Total: Rs 250.00"
+    )
+    stub_ok = _StubLLMClient([
+        {"decision": "approve", "rule_id": "R02", "reason": "Cab ride at 21:00 is eligible."},
+    ])
+    res_at = ClaimHarness(retriever=InMemoryHybridRetriever(rules), llm_client=stub_ok).evaluate(
+        claim, cab_2100, SQLFlags()
+    )
+    assert res_at.decision == "approve"
+    assert res_at.rule_id == "R02"
+
+
+def test_boundary_hotel_4000_vs_4000_01() -> None:
+    rules = parse_policy_markdown(SAMPLE_POLICY)
+    claim = _sample_claim()
+    stub = _StubLLMClient([
+        {"decision": "approve", "rule_id": "R03", "reason": "Hotel at ₹4,000 limit."},
+    ])
+    harness = ClaimHarness(retriever=InMemoryHybridRetriever(rules), llm_client=stub)
+
+    hotel_4000 = ExtractedBill(
+        vendor="Grand Hotel",
+        bill_number="H-4000",
+        bill_date=date(2026, 12, 10),
+        amount=Decimal("4000.00"),
+        category="hotel",
+        gst_number="29ABCDE1234F1Z5",
+        raw_text="Grand Hotel\n1 night stay\nGrand Total: Rs 4000.00",
+    )
+    ok = harness.evaluate(claim, hotel_4000, SQLFlags(prior_approval_present=False))
+    assert ok.decision == "approve"
+    assert ok.rule_id == "R03"
+
+    hotel_over = hotel_4000.model_copy(update={"bill_number": "H-4001", "amount": Decimal("4000.01")})
+    held = harness.evaluate(claim, hotel_over, SQLFlags(prior_approval_present=False))
+    assert held.decision == "needs_more_info"
+    assert held.rule_id == "R03"
+
+
+def test_indian_number_formatting_1_20_000() -> None:
+    bill = extract_bill_from_text(
+        "Vendor: Taj Palace Hotel\nBill No: TP-101\nDate: 2026-12-10\n"
+        "GSTIN: 29ABCDE1234F1Z5\nGrand Total: Rs. 1,20,000.00"
+    )
+    assert bill.amount == Decimal("120000.00")
+    assert "amount" not in bill.missing_fields
+
+
+def test_zero_and_negative_amount_fail_closed() -> None:
+    rules = parse_policy_markdown(SAMPLE_POLICY)
+    claim = _sample_claim()
+    harness = ClaimHarness(retriever=InMemoryHybridRetriever(rules), llm_client=_StubLLMClient([]))
+
+    zero_bill = extract_bill_from_text(
+        "Vendor: Spice Garden\nBill No: Z-01\nDate: 2026-12-10\n"
+        "GSTIN: 29ABCDE1234F1Z5\nGrand Total: Rs 0.00"
+    )
+    res_zero = harness.evaluate(claim, zero_bill, SQLFlags())
+    assert res_zero.decision == "needs_more_info"
+    assert res_zero.rule_id == "R05"
+
+    neg_bill = extract_bill_from_text(
+        "Vendor: Spice Garden\nBill No: N-01\nDate: 2026-12-10\n"
+        "GSTIN: 29ABCDE1234F1Z5\nGrand Total: Rs -150.00"
+    )
+    res_neg = harness.evaluate(claim, neg_bill, SQLFlags())
+    assert res_neg.decision == "needs_more_info"
+    assert res_neg.rule_id == "R05"
