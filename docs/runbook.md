@@ -18,6 +18,7 @@ pytest                      # unit + API smoke tests; no DB or LLM needed for te
 ## Evaluate
 ```bash
 python -m eval.run_eval --split dev                 # baseline + pipeline, prints metrics
+python -m eval.run_eval --split dev --no-key        # deterministic offline eval without LLM API keys
 python -m eval.error_analysis --split dev --system pipeline
 python -m eval.run_eval --split test --final        # sealed set, once, after feature freeze
 ```

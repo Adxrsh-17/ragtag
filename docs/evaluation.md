@@ -1,7 +1,7 @@
 # Evaluation & Error Analysis
 
 ## Method
-- `eval/run_eval.py` runs two systems on the same claims: the **baseline** (`backend/harness/baseline.py`, keyword/regex, no retrieval, no SQL checks) and the **pipeline** (`backend/harness/graph.py`).
+- `eval/run_eval.py` runs two systems on the same claims: the **baseline** (`backend/harness/baseline.py`, keyword/regex, no retrieval, no SQL checks) and the **pipeline** (`backend/harness/graph.py`). Pass `--no-key` for deterministic offline evaluation without LLM API keys.
 - Tune on the **dev** split (`n = 65`) only. The **test** split (`n = 35`, sealed by `scripts/split_data.py` before any tuning) is run once with `--final`.
 - Metrics (`eval/metrics.py`): decision accuracy, rule-citation accuracy, 95% Wilson confidence intervals, per-class precision/recall/F1, Macro-F1, confusion matrix, and **unsafe approvals** (predicted `approve` when expected `reject` or `needs_more_info`).
 

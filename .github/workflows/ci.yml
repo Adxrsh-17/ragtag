@@ -15,6 +15,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt ruff
+      - name: Lint with ruff
+        run: ruff check --select E,F --ignore E501 .
       - name: Run unit and API tests
         run: pytest -v
