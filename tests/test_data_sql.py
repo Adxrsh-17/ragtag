@@ -214,3 +214,96 @@ def test_unique_index_blocks_duplicate_composite_key(conn) -> None:
             "SELECT claim_id, vendor, bill_number, bill_date, amount, category, 'other-hash' FROM bills "
             "WHERE bill_sha256='hash-t1';"
         )
+
+
+@needs_db
+def test_duplicate_normalized_bill_number_detected(conn) -> None:
+    _seed_meal(conn, "EMP-T1", "500.00")
+    variant = ExtractedBill(
+        vendor="  cafe   mocha ",
+        bill_number="t 1",
+        bill_date="2026-11-03",
+        amount=Decimal("500.00"),
+        category="meal",
+        bill_sha256="different-sha",
+    )
+    flags = compute_sql_flags(conn, _claim("EMP-T1"), variant)
+    assert flags.is_duplicate is True
+    assert flags.duplicate_source == "bills"
+
+
+@needs_db
+def test_rejected_earlier_meal_not_counted_toward_cap(conn) -> None:
+    _seed_meal(conn, "EMP-REJ", "600.00")
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO decisions (claim_id, decision, rule_id, reason, model_version) "
+            "SELECT id, 'reject', 'R08', 'Alcohol item', 'test' FROM claims WHERE employee_id = 'EMP-REJ';"
+        )
+    flags = compute_sql_flags(conn, _claim("EMP-REJ"), _meal("500.00", number="T-NEW"))
+    assert flags.daily_meal_total == Decimal("0.00")
+    assert flags.meal_cap_exceeded is False
+
+
+@needs_db
+def test_concurrent_meal_cap_allows_only_one_under_lock() -> None:
+    import threading
+    from backend.contracts import ClaimDecision
+    from backend.db.queries import evaluate_with_day_lock
+
+    emp = "EMP-CONC-TEST"
+    # Clean up any leftover rows for this test employee
+    with get_connection() as c:
+        with c.cursor() as cur:
+            cur.execute("DELETE FROM claims WHERE employee_id = %s;", (emp,))
+        c.commit()
+
+    barrier = threading.Barrier(2)
+    results: list[str] = []
+
+    def worker(idx: int) -> None:
+        claim = ClaimForm(
+            claim_id=f"CONC-{idx}",
+            employee_id=emp,
+            grade="L2",
+            trip_purpose="Client visit",
+            travel_start="2026-11-02",
+            travel_end="2026-11-04",
+        )
+        bill = ExtractedBill(
+            vendor=f"Bistro {idx}",
+            bill_number=f"CONC-B-{idx}",
+            bill_date="2026-11-03",
+            amount=Decimal("500.00"),
+            category="meal",
+            gst_number="29ABCDE1234F1Z5",
+            bill_sha256=f"conc-sha-{idx}",
+        )
+        barrier.wait(timeout=5)
+        _, _, decision = evaluate_with_day_lock(
+            claim,
+            bill,
+            decide_fn=lambda b, cl, fl: ClaimDecision(
+                claim_id=cl.claim_id,
+                decision="reject" if fl.meal_cap_exceeded else "approve",
+                rule_id="R01",
+                reason="Meal cap check",
+                model_version="test",
+                sql_flags=fl,
+            ),
+        )
+        results.append(decision.decision)
+
+    try:
+        t1 = threading.Thread(target=worker, args=(1,))
+        t2 = threading.Thread(target=worker, args=(2,))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+        assert sorted(results) == ["approve", "reject"]
+    finally:
+        with get_connection() as c:
+            with c.cursor() as cur:
+                cur.execute("DELETE FROM claims WHERE employee_id = %s;", (emp,))
+            c.commit()

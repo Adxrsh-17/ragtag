@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS bills (
     category      TEXT CHECK (category IN ('meal', 'cab', 'hotel', 'train', 'other')),
     gst_number    TEXT,
     bill_sha256   TEXT NOT NULL,
+    vendor_norm   TEXT GENERATED ALWAYS AS (
+        lower(regexp_replace(trim(coalesce(vendor, '')), '\s+', ' ', 'g'))
+    ) STORED,
+    bill_number_norm TEXT GENERATED ALWAYS AS (
+        lower(regexp_replace(coalesce(bill_number, ''), '[^a-zA-Z0-9]', '', 'g'))
+    ) STORED,
     raw_extracted JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
