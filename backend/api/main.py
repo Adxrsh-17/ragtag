@@ -1,8 +1,9 @@
 """FastAPI app: /policy/ingest, /claims/evaluate, /claims/{id}, /health, /version."""
 import logging
+import secrets
 from datetime import date
 
-from fastapi import Depends, FastAPI, File, Form, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
@@ -77,7 +78,19 @@ def version() -> VersionResponse:
     return VersionResponse(git_sha=config.git_sha(), model_version=config.model_name())
 
 
-@app.post("/policy/ingest", response_model=PolicyIngestResponse, status_code=201)
+def require_admin(x_admin_key: str = Header(default="")) -> None:
+    """Protect policy ingestion with a constant-time admin key check (fail closed if unset)."""
+    expected = config.admin_api_key()
+    if not expected or not secrets.compare_digest(x_admin_key.encode(), expected.encode()):
+        raise ApiError(401, "admin_key_required", "Valid X-Admin-Key header is required.")
+
+
+@app.post(
+    "/policy/ingest",
+    response_model=PolicyIngestResponse,
+    status_code=201,
+    dependencies=[Depends(require_admin)],
+)
 async def ingest_policy(
     file: UploadFile | None = File(default=None),
     services: Services = Depends(get_services),

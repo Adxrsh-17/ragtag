@@ -180,15 +180,53 @@ def test_get_claim_non_integer_id_is_422(client):
     assert client.get("/claims/abc").status_code == 422
 
 
-def test_policy_ingest_accepts_markdown(client):
-    r = client.post("/policy/ingest", files={"file": ("policy.md", b"# Policy\nR01 ...", "text/markdown")})
+def test_policy_ingest_accepts_markdown(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_API_KEY", "test-admin-key")
+    r = client.post(
+        "/policy/ingest",
+        headers={"X-Admin-Key": "test-admin-key"},
+        files={"file": ("policy.md", b"# Policy\nR01 ...", "text/markdown")},
+    )
     assert r.status_code == 201
     assert r.json()["policy_version"] == 2
 
 
-def test_policy_ingest_rejects_unsupported_type(client):
-    r = client.post("/policy/ingest", files={"file": ("policy.docx", b"PK..", "application/zip")})
+def test_policy_ingest_rejects_unsupported_type(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_API_KEY", "test-admin-key")
+    r = client.post(
+        "/policy/ingest",
+        headers={"X-Admin-Key": "test-admin-key"},
+        files={"file": ("policy.docx", b"PK..", "application/zip")},
+    )
     assert r.status_code == 415
+
+
+def test_policy_ingest_requires_admin_key(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_API_KEY", "secret-admin")
+    r_missing = client.post("/policy/ingest", files={"file": ("policy.md", b"# Policy\nR01 ...", "text/markdown")})
+    assert r_missing.status_code == 401
+    r_wrong = client.post(
+        "/policy/ingest",
+        headers={"X-Admin-Key": "wrong"},
+        files={"file": ("policy.md", b"# Policy\nR01 ...", "text/markdown")},
+    )
+    assert r_wrong.status_code == 401
+
+    monkeypatch.delenv("ADMIN_API_KEY", raising=False)
+    r_unset = client.post(
+        "/policy/ingest",
+        headers={"X-Admin-Key": "secret-admin"},
+        files={"file": ("policy.md", b"# Policy\nR01 ...", "text/markdown")},
+    )
+    assert r_unset.status_code == 401
+
+
+def test_version_prefers_configured_gemini_or_groq_model(client, monkeypatch):
+    monkeypatch.delenv("MODEL_NAME", raising=False)
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    r = client.get("/version")
+    assert r.status_code == 200
+    assert r.json()["model_version"] == "gemini-3.5-flash-lite"
 
 
 def test_default_services_fail_closed_before_teammate_modules_exist(monkeypatch):
