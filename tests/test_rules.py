@@ -201,6 +201,7 @@ def test_harness_fails_closed_on_missing_fields_and_hotel_limit() -> None:
         bill_date=date(2026, 12, 10),
         amount=Decimal("5200"),
         category="hotel",
+        raw_text="Grand Hotel\n1 Night Stay\nGrand Total: Rs 5200.00",
     )
     res_hotel = harness.evaluate(claim, hotel_bill, SQLFlags(prior_approval_present=False))
     assert res_hotel.decision == "needs_more_info"
@@ -427,3 +428,50 @@ def test_zero_and_negative_amount_fail_closed() -> None:
     res_neg = harness.evaluate(claim, neg_bill, SQLFlags())
     assert res_neg.decision == "needs_more_info"
     assert res_neg.rule_id == "R05"
+
+
+def test_missing_bill_number_fails_closed() -> None:
+    rules = parse_policy_markdown(SAMPLE_POLICY)
+    claim = _sample_claim()
+    harness = ClaimHarness(retriever=InMemoryHybridRetriever(rules), llm_client=_StubLLMClient([]))
+
+    no_bill_no = extract_bill_from_text(
+        "Vendor: Spice Garden\nDate: 2026-12-10\nGSTIN: 29ABCDE1234F1Z5\nLunch\nGrand Total: Rs 350.00"
+    )
+    assert "bill_number" in no_bill_no.missing_fields
+    res = harness.evaluate(claim, no_bill_no, SQLFlags())
+    assert res.decision == "needs_more_info"
+    assert res.rule_id == "R05"
+
+
+def test_hotel_limit_is_per_night_not_total_bill() -> None:
+    rules = parse_policy_markdown(SAMPLE_POLICY)
+    claim = _sample_claim()  # 2026-12-10 to 2026-12-12 (2 nights)
+    stub = _StubLLMClient([
+        {"decision": "approve", "rule_id": "R03", "reason": "₹3,500/night over 2 nights is within ₹4,000/night cap."},
+    ])
+    harness = ClaimHarness(retriever=InMemoryHybridRetriever(rules), llm_client=stub)
+
+    two_nights_ok = ExtractedBill(
+        vendor="Grand Hotel",
+        bill_number="H-2N",
+        bill_date=date(2026, 12, 10),
+        amount=Decimal("7000.00"),
+        category="hotel",
+        gst_number="29ABCDE1234F1Z5",
+        raw_text="Grand Hotel\n2 Nights Stay\nGrand Total: Rs 7000.00",
+    )
+    res_ok = harness.evaluate(claim, two_nights_ok, SQLFlags(prior_approval_present=False))
+    assert res_ok.decision == "approve"
+    assert res_ok.rule_id == "R03"
+
+    two_nights_over = two_nights_ok.model_copy(
+        update={
+            "bill_number": "H-2N-OVER",
+            "amount": Decimal("8500.00"),
+            "raw_text": "Grand Hotel\n2 Nights Stay\nGrand Total: Rs 8500.00",
+        }
+    )
+    res_over = harness.evaluate(claim, two_nights_over, SQLFlags(prior_approval_present=False))
+    assert res_over.decision == "needs_more_info"
+    assert res_over.rule_id == "R03"
