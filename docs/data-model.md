@@ -158,6 +158,6 @@ Reproduce: `python -m scripts.load_db`, then run the three queries above with `E
 - **Speeds up:** Date-bounded history scans and fiscal archival (`DROP`/`DETACH PARTITION`).
 - **Trade-off:** Queries without a `bill_date` predicate scan all partitions.
 
-## 5. Kickoff Changes (Rules & Data Layer)
-- **Organiser kickoff policy rules (`data/policy.md`):** Rules `R08` (alcohol/tobacco prohibition), `R09` (GSTIN required above ₹500 for non-cab bills), and `R10` (valid business `trip_purpose`) were added on top of the base `R01`–`R07` rules and exercised in `scripts/generate_data.py` (`RARE_RULE_KINDS`).
-- **Kickoff data-layer change:** Added normalized duplicate-detection columns (`vendor_norm`, `bill_number_norm` + `idx_bills_no_duplicate_norm` in `backend/db/migrations/001_norm_and_constraints.sql`), excluded rejected claims from daily meal-cap `SUM() OVER` totals, and added two-phase `pg_advisory_xact_lock` serialization in `backend/db/queries.py`.
+## 5. Policy Rules & Post-Hackathon Data-Layer Changes
+- **Policy rules (`data/policy.md`):** Rules `R08`–`R10` (alcohol/tobacco, GSTIN > ₹500, valid business `trip_purpose`) were committed in `babac60` (`2026-12-14 21:44:01 +0530`) alongside `R01`–`R07` and exercised in `scripts/generate_data.py` (`RARE_RULE_KINDS`).
+- **Post-hackathon data-layer improvements (`2026-12-25`):** Added normalized duplicate-detection columns (`vendor_norm`, `bill_number_norm` + `idx_bills_no_duplicate_norm` in `backend/db/migrations/001_norm_and_constraints.sql`), excluded rejected claims from daily meal-cap `SUM() OVER` totals, and added two-phase `pg_advisory_xact_lock` serialization in `backend/db/queries.py`.
