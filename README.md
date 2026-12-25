@@ -78,7 +78,7 @@ flowchart TD
 ## Quickstart (One-Command Setup)
 
 ```bash
-cp .env.example .env     # add GEMINI_API_KEY and/or GROQ_API_KEY
+cp .env.example .env     # add ADMIN_API_KEY, GEMINI_API_KEY and/or GROQ_API_KEY
 docker compose up --build
 ```
 
@@ -93,7 +93,7 @@ API at http://localhost:8000 · OpenAPI docs at http://localhost:8000/docs:
 ```bash
 curl localhost:8000/health
 curl localhost:8000/version
-curl -X POST localhost:8000/policy/ingest -F file=@data/policy.md
+curl -X POST localhost:8000/policy/ingest -H "X-Admin-Key: $ADMIN_API_KEY" -F file=@data/policy.md
 curl -X POST localhost:8000/claims/evaluate \
   -F employee_id=E101 -F grade=L2 -F trip_purpose="Client visit" \
   -F travel_start=2026-12-10 -F travel_end=2026-12-12 \

@@ -3,7 +3,7 @@ import os
 import subprocess
 
 DEFAULT_MAX_BILL_BYTES = 5 * 1024 * 1024
-DEFAULT_MODEL_NAME = "gemini-2.0-flash"
+DEFAULT_MODEL_NAME = "gemini-3.5-flash-lite"
 
 
 def max_bill_bytes() -> int:
@@ -16,7 +16,16 @@ def max_bill_bytes() -> int:
 
 
 def model_name() -> str:
-    return os.getenv("MODEL_NAME") or DEFAULT_MODEL_NAME
+    return (
+        os.getenv("MODEL_NAME")
+        or os.getenv("GEMINI_MODEL")
+        or os.getenv("GROQ_MODEL")
+        or DEFAULT_MODEL_NAME
+    )
+
+
+def admin_api_key() -> str:
+    return os.getenv("ADMIN_API_KEY", "")
 
 
 def database_url() -> str | None:
