@@ -428,15 +428,22 @@ def evaluate_with_day_lock(
     decide_fn: Callable[[ExtractedBill, ClaimForm, SQLFlags], ClaimDecision],
     daily_meal_limit: Decimal = Decimal("800.00"),
 ) -> tuple[int, int, ClaimDecision]:
-    """Serialize per-(employee_id, bill_date) evaluations with pg_advisory_xact_lock.
+    """Evaluate LLM/pipeline outside any DB lock, then serialize meal cap + write.
 
-    Prevents two concurrent meal submissions from both reading a 0 daily total
-    and bypassing the ₹800 cap.
+    Phase 1 reads SQL flags and runs `decide_fn` (which may call slow remote LLMs)
+    with no transaction or advisory lock held. Phase 2 acquires
+    `pg_advisory_xact_lock` only for the millisecond re-check and ACID insert.
     """
     import time
 
     started = time.perf_counter()
     lock_day = bill.bill_date.isoformat() if bill.bill_date is not None else "no-date"
+
+    # Phase 1: Read initial flags and run pipeline/LLM with no lock held.
+    initial_flags = compute_sql_flags(claim, bill, daily_meal_limit=daily_meal_limit)
+    decision = decide_fn(bill, claim, initial_flags)
+
+    # Phase 2: Short advisory lock for final duplicate/meal-cap verification + ACID insert.
     with get_connection() as conn:
         with conn.transaction():
             with conn.cursor() as cur:
@@ -444,10 +451,37 @@ def evaluate_with_day_lock(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s || '|' || %s, 0));",
                     (claim.employee_id, lock_day),
                 )
-            flags = _compute_sql_flags_with_conn(conn, claim, bill, daily_meal_limit)
-            decision = decide_fn(bill, claim, flags)
+            fresh_flags = _compute_sql_flags_with_conn(conn, claim, bill, daily_meal_limit)
+            if fresh_flags.is_duplicate and decision.decision != "reject":
+                decision = decision.model_copy(
+                    update={
+                        "decision": "reject",
+                        "rule_id": "R06",
+                        "reason": "Duplicate bill detected matching an existing claim.",
+                        "model_version": "sql-guardrail",
+                        "verified": True,
+                    }
+                )
+            elif (
+                bill.category == "meal"
+                and fresh_flags.meal_cap_exceeded
+                and decision.decision == "approve"
+            ):
+                projected = fresh_flags.daily_meal_total + (bill.amount or Decimal("0.00"))
+                decision = decision.model_copy(
+                    update={
+                        "decision": "reject",
+                        "rule_id": "R01",
+                        "reason": (
+                            f"Daily meal total (₹{projected}) exceeds the "
+                            f"₹{fresh_flags.daily_meal_limit} daily cap."
+                        ),
+                        "model_version": "sql-guardrail",
+                        "verified": True,
+                    }
+                )
             latency_ms = int((time.perf_counter() - started) * 1000)
-            enriched = decision.model_copy(update={"sql_flags": flags, "latency_ms": latency_ms})
+            enriched = decision.model_copy(update={"sql_flags": fresh_flags, "latency_ms": latency_ms})
             with conn.cursor() as cur:
                 claim_db_id, decision_id = _save_in_open_tx(cur, claim, bill, enriched)
             return claim_db_id, decision_id, enriched
