@@ -5,7 +5,8 @@
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-StateGraph-7C3AED)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-68%20Passed-16A34A)
+![Tests](https://img.shields.io/badge/Tests-79%20Passed-16A34A)
+![CI](https://img.shields.io/badge/CI-pytest%20%2B%20ruff-2563EB)
 
 **ValueHealth AI · AI/ML Intern Hiring Hackathon · Amrita Campus**  
 **Team:** Adarsh Pradeep, Deepak
@@ -17,7 +18,7 @@ Employees submit expense bills (meals, cabs, hotels, and train travel) alongside
 
 This system automates that reviewer as a production-grade, fail-closed pipeline that:
 1. **Extracts** structured bill fields (`vendor`, `bill_number`, `bill_date`, `amount`, `category`, `gst_number`) from text or PDF bills without guessing missing or unclear values.
-2. **Enforces cross-claim & duplicate rules in PostgreSQL** (`SUM() OVER (PARTITION BY employee_id, bill_date)` for daily meal caps and a partial `UNIQUE` index on `(vendor, bill_number, bill_date, amount)`).
+2. **Enforces cross-claim & duplicate rules in PostgreSQL** (`pg_advisory_xact_lock` per employee/day, `SUM() OVER (PARTITION BY employee_id, bill_date)` excluding rejected claims for daily meal caps, and a partial `UNIQUE` index `idx_bills_no_duplicate_norm` on normalized `(vendor_norm, bill_number_norm, bill_date, amount)`).
 3. **Decides** `approve`, `reject`, or `needs_more_info` with a cited policy rule ID and one-line reason, storing every decision and audit record in a single ACID transaction.
 
 ---
@@ -32,9 +33,9 @@ This system automates that reviewer as a production-grade, fail-closed pipeline 
 ```mermaid
 flowchart TD
     A["Bill (Text / PDF) + ClaimForm"] --> B["1. Extract & Sanitize<br/>(Docling / pypdf + prompt-injection sanitizer)"]
-    B --> C["2. PostgreSQL Pre-Checks<br/>(UNIQUE duplicate index + SUM OVER daily meal cap)"]
+    B --> C["2. PostgreSQL Pre-Checks<br/>(pg_advisory_xact_lock + idx_bills_no_duplicate_norm + SUM OVER meal cap)"]
     C --> D{"Evidence Gate"}
-    D -- "Duplicate / Meal Cap Exceeded / Hotel > ₹4,000 / Missing Fields" --> H["Deterministic Decision<br/>(reject or needs_more_info)"]
+    D -- "Duplicate / Meal Cap Exceeded / Hotel > ₹4,000 / Missing or <= 0 Amount" --> H["Deterministic Decision<br/>(reject or needs_more_info)"]
     D -- "Needs Policy Reasoning" --> E["3. Hybrid Policy Retrieval<br/>(pgvector HNSW + Postgres tsvector FTS + RRF)"]
     E --> F["4. CRAG Self-Grader<br/>(Verify category + general rules; 1 rewrite if missing)"]
     F --> G["5. LLM Decision<br/>(Gemini gemini-3.5-flash-lite -> Groq fallback)"]
@@ -69,9 +70,9 @@ flowchart TD
 | | **Unsafe Approvals** | 12 | **1** | **-91.7%** |
 
 ### Data-Layer & Runtime Verification
-- **Automated Tests:** **68 passed** in Docker (`tests/test_api.py`, `tests/test_data_sql.py`, `tests/test_eval.py`, `tests/test_rules.py`).
+- **Automated Tests & Lint:** **79 passed** in Docker (`tests/test_api.py`, `tests/test_data_sql.py`, `tests/test_eval.py`, `tests/test_rules.py`) + `ruff` lint enforced in GitHub Actions CI.
 - **Retrieval (`PostgresHybridRetriever`, `n = 65` DEV):** `Recall@3 = 87.7%` (`57/65`), `Recall@5 = 95.4%` (`62/65`).
-- **`EXPLAIN (ANALYZE, BUFFERS)` on 50,000-row `claims_history`:** See [docs/data-model.md](docs/data-model.md) for full before/after plans (`idx_hist_emp_date` and `idx_hist_dup`).
+- **`EXPLAIN (ANALYZE, BUFFERS)` on 50,000-row `claims_history`:** See [docs/data-model.md](docs/data-model.md) for full before/after plans (`idx_hist_emp_date` and `idx_hist_dup`) and repeatable migration `001_norm_and_constraints.sql`.
 
 ---
 
@@ -104,6 +105,7 @@ curl -X POST localhost:8000/claims/evaluate \
 ```bash
 docker compose exec api pytest -v
 docker compose exec api python -m eval.run_eval --split dev
+docker compose exec api python -m eval.run_eval --split dev --no-key   # offline deterministic mode
 ```
 
 ## Repository Layout & Docs
