@@ -6,7 +6,8 @@
 
 ## 2. Core Tables (`backend/db/schema.sql`)
 - `policy_versions` & `policy_rules`: Versioned numbered rules with `one_active_policy` partial unique index (`WHERE is_active`), `embedding vector(768)`, and generated `tsvector`.
-- `claims` & `bills`: Claim metadata + extracted bill fields, `CHECK (amount >= 0)`, `CHECK (travel_end >= travel_start)`, `raw_extracted JSONB`, and `idx_bills_no_duplicate`.
+- `claims` & `bills`: Claim metadata + extracted bill fields, `CHECK (amount >= 0)`, `CHECK (travel_end >= travel_start)`, `raw_extracted JSONB`, generated normalized columns `vendor_norm` and `bill_number_norm` (`backend/db/migrations/001_norm_and_constraints.sql`), and `idx_bills_no_duplicate` / `idx_bills_no_duplicate_norm`.
+- Concurrency & cap accuracy: `evaluate_with_day_lock` acquires `pg_advisory_xact_lock(hashtextextended(employee_id || '|' || bill_date, 0))` so concurrent meal submissions serialize cleanly, and the daily meal cap SQL excludes previously rejected claims.
 - `decisions` & `audit_logs`: Written together in a single ACID transaction via `save_claim_and_decision()`.
 - `claims_history`: 50,000-row table of past claims (2025-01-01 to 2026-08-23). It is read by `compute_sql_flags` for historical duplicate and daily-meal checks, and used for index benchmarking.
 

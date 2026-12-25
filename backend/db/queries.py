@@ -7,9 +7,23 @@ import os
 import re
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Callable
 
 from backend.contracts import ClaimDecision, ClaimForm, ExtractedBill, PolicyRule, SQLFlags
+
+
+def normalize_vendor(vendor: str | None) -> str:
+    """Normalize vendor name (trimmed, lowercased, collapsed whitespace) for duplicate detection."""
+    if not vendor:
+        return ""
+    return re.sub(r"\s+", " ", vendor.strip()).lower()
+
+
+def normalize_bill_number(bill_number: str | None) -> str:
+    """Normalize bill number (alphanumeric lowercase only) so INV-001 matches inv 001."""
+    if not bill_number:
+        return ""
+    return re.sub(r"[^a-zA-Z0-9]", "", bill_number).lower()
 
 
 _NEGATED_APPROVAL = re.compile(r"\b(not|un|no|without|pending)[\s-]*(pre-?)?approv", re.IGNORECASE)
@@ -109,22 +123,35 @@ def _compute_sql_flags_with_conn(
     daily_meal_total = Decimal("0.00")
 
     with conn.cursor() as cur:
-        # 1. Duplicate check: file hash (only when present) or composite key, in bills then claims_history
+        v_norm = normalize_vendor(bill.vendor)
+        n_norm = normalize_bill_number(bill.bill_number)
+        has_composite = (
+            bool(v_norm)
+            and bool(n_norm)
+            and bill.bill_date is not None
+            and bill.amount is not None
+        )
+
+        # 1. Duplicate check: file hash (only when present) or normalized composite key, in bills then claims_history
         cur.execute(
             """
             SELECT id
             FROM bills
             WHERE (%(sha)s <> '' AND bill_sha256 = %(sha)s)
                OR (
-                   vendor = %(vendor)s AND bill_number = %(number)s
-                   AND bill_date = %(date)s AND amount = %(amount)s
+                   %(has_comp)s
+                   AND vendor_norm = %(v_norm)s
+                   AND bill_number_norm = %(n_norm)s
+                   AND bill_date = %(date)s
+                   AND amount = %(amount)s
                )
             LIMIT 1;
             """,
             {
                 "sha": bill.bill_sha256 or "",
-                "vendor": bill.vendor,
-                "number": bill.bill_number,
+                "has_comp": has_composite,
+                "v_norm": v_norm,
+                "n_norm": n_norm,
                 "date": bill.bill_date,
                 "amount": bill.amount,
             },
@@ -134,14 +161,16 @@ def _compute_sql_flags_with_conn(
             is_duplicate = True
             duplicate_bill_id = int(dup_row[0])
             duplicate_source = "bills"
-        elif None not in (bill.vendor, bill.bill_number, bill.bill_date, bill.amount):
+        elif has_composite:
             cur.execute(
                 """
                 SELECT id FROM claims_history
-                WHERE vendor = %s AND bill_number = %s AND bill_date = %s AND amount = %s
+                WHERE lower(regexp_replace(trim(vendor), '\\s+', ' ', 'g')) = %s
+                  AND lower(regexp_replace(bill_number, '[^a-zA-Z0-9]', '', 'g')) = %s
+                  AND bill_date = %s AND amount = %s
                 LIMIT 1;
                 """,
-                (bill.vendor, bill.bill_number, bill.bill_date, bill.amount),
+                (v_norm, n_norm, bill.bill_date, bill.amount),
             )
             hist_row = cur.fetchone()
             if hist_row:
@@ -149,7 +178,7 @@ def _compute_sql_flags_with_conn(
                 duplicate_bill_id = int(hist_row[0])
                 duplicate_source = "claims_history"
 
-        # 2. Cross-claim daily meal total via SQL window function
+        # 2. Cross-claim daily meal total via SQL window function (excluding rejected claims)
         target_date: date | None = bill.bill_date
         if bill.category == "meal" and target_date is not None:
             cur.execute(
@@ -158,7 +187,13 @@ def _compute_sql_flags_with_conn(
                     SELECT c.employee_id, b.bill_date, b.amount
                     FROM bills b
                     JOIN claims c ON c.id = b.claim_id
-                    WHERE b.category = 'meal' AND c.employee_id = %(emp)s AND b.bill_date = %(day)s
+                    WHERE b.category = 'meal'
+                      AND c.employee_id = %(emp)s
+                      AND b.bill_date = %(day)s
+                      AND NOT EXISTS (
+                          SELECT 1 FROM decisions d
+                          WHERE d.claim_id = c.id AND d.decision = 'reject'
+                      )
                     UNION ALL
                     SELECT h.employee_id, h.bill_date, h.amount
                     FROM claims_history h
@@ -308,6 +343,114 @@ def save_evaluation(
     enriched = decision.model_copy(update={"sql_flags": flags, "latency_ms": latency_ms})
     with get_connection() as conn:
         return save_claim_and_decision(conn, claim, bill, enriched)
+
+
+def _save_in_open_tx(
+    cur: Any,
+    claim: ClaimForm,
+    bill: ExtractedBill,
+    decision: ClaimDecision,
+) -> tuple[int, int]:
+    cur.execute(
+        """
+        INSERT INTO claims (external_id, employee_id, grade, trip_purpose, travel_start, travel_end, manager_note)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (external_id) DO UPDATE SET manager_note = EXCLUDED.manager_note
+        RETURNING id;
+        """,
+        (
+            str(claim.claim_id) if claim.claim_id is not None else None,
+            claim.employee_id,
+            claim.grade,
+            claim.trip_purpose,
+            claim.travel_start,
+            claim.travel_end,
+            claim.manager_note,
+        ),
+    )
+    claim_db_id = int(cur.fetchone()[0])
+
+    if not decision.sql_flags.is_duplicate:
+        cur.execute(
+            """
+            INSERT INTO bills (claim_id, vendor, bill_number, bill_date, amount, category, gst_number, bill_sha256, raw_extracted)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+            ON CONFLICT DO NOTHING;
+            """,
+            (
+                claim_db_id,
+                bill.vendor,
+                bill.bill_number,
+                bill.bill_date,
+                bill.amount,
+                bill.category,
+                bill.gst_number,
+                bill.bill_sha256,
+                json.dumps(bill.raw_extracted),
+            ),
+        )
+
+    cur.execute(
+        """
+        INSERT INTO decisions (claim_id, decision, rule_id, reason, model_version)
+        VALUES (%s, %s, %s, %s, %s)
+        RETURNING id;
+        """,
+        (
+            claim_db_id,
+            decision.decision,
+            decision.rule_id,
+            decision.reason,
+            decision.model_version,
+        ),
+    )
+    decision_id = int(cur.fetchone()[0])
+
+    cur.execute(
+        """
+        INSERT INTO audit_logs (decision_id, sql_flags, retrieved_rules, raw_llm_output, latency_ms)
+        VALUES (%s, %s::jsonb, %s, %s::jsonb, %s);
+        """,
+        (
+            decision_id,
+            decision.sql_flags.model_dump_json(),
+            decision.retrieved_rules,
+            json.dumps({}),
+            decision.latency_ms,
+        ),
+    )
+    return claim_db_id, decision_id
+
+
+def evaluate_with_day_lock(
+    claim: ClaimForm,
+    bill: ExtractedBill,
+    decide_fn: Callable[[ExtractedBill, ClaimForm, SQLFlags], ClaimDecision],
+    daily_meal_limit: Decimal = Decimal("800.00"),
+) -> tuple[int, int, ClaimDecision]:
+    """Serialize per-(employee_id, bill_date) evaluations with pg_advisory_xact_lock.
+
+    Prevents two concurrent meal submissions from both reading a 0 daily total
+    and bypassing the ₹800 cap.
+    """
+    import time
+
+    started = time.perf_counter()
+    lock_day = bill.bill_date.isoformat() if bill.bill_date is not None else "no-date"
+    with get_connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s || '|' || %s, 0));",
+                    (claim.employee_id, lock_day),
+                )
+            flags = _compute_sql_flags_with_conn(conn, claim, bill, daily_meal_limit)
+            decision = decide_fn(bill, claim, flags)
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            enriched = decision.model_copy(update={"sql_flags": flags, "latency_ms": latency_ms})
+            with conn.cursor() as cur:
+                claim_db_id, decision_id = _save_in_open_tx(cur, claim, bill, enriched)
+            return claim_db_id, decision_id, enriched
 
 
 def get_claim_detail(claim_id: int) -> dict | None:

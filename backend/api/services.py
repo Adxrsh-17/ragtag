@@ -85,10 +85,15 @@ class PipelineServices:
             bill = extractor.extract_bill(bill_file.content, bill_file.filename)
         except ValueError as exc:
             raise UnreadableBill(str(exc)) from exc
-        flags = queries.compute_sql_flags(claim, bill)
-        decision = graph.run_pipeline(bill, claim, flags)
-        latency_ms = int((time.perf_counter() - started) * 1000)
-        claim_id, audit_id = queries.save_evaluation(claim, bill, flags, decision, latency_ms)
+        if hasattr(queries, "evaluate_with_day_lock"):
+            claim_id, audit_id, decision = queries.evaluate_with_day_lock(
+                claim, bill, graph.run_pipeline
+            )
+        else:
+            flags = queries.compute_sql_flags(claim, bill)
+            decision = graph.run_pipeline(bill, claim, flags)
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            claim_id, audit_id = queries.save_evaluation(claim, bill, flags, decision, latency_ms)
         return EvaluateResponse(
             claim_id=claim_id,
             audit_id=audit_id,
