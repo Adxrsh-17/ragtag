@@ -14,7 +14,7 @@
 
 3. **Bounded Decision Harness (`backend/harness/`):**
    - `ClaimHarness` runs a bounded state machine (compiled as a `LangGraph StateGraph` when `langgraph` is installed):
-     1. **`evidence_gate`:** Enforces deterministic SQL pre-checks (`SQLFlags.is_duplicate`, `SUM() OVER` daily meal cap, hotel prior-approval threshold) and fails closed to `needs_more_info` on missing/unreadable critical fields.
+     1. **`evidence_gate`:** Enforces deterministic SQL pre-checks (`SQLFlags.is_duplicate`, `pg_advisory_xact_lock` + `SUM() OVER` daily meal cap excluding rejected claims, hotel prior-approval threshold) and fails closed to `needs_more_info` on missing, unreadable, or non-positive (`<= 0`) critical fields.
      2. **`retrieve_rules`:** Runs hybrid retrieval (with 1 broader query rewrite if empty).
      3. **`generate_decision`:** Calls `LLMClient` (hosted Gemini primary with 1 retry, then Groq fallback) using strict JSON output.
      4. **`verify_decision`:** Verifies `decision`, non-empty `reason`, and that `rule_id` exists in active retrieved rules. Allows **at most 1 repair pass**, then routes to `fail_closed` (`needs_more_info`, `verified=False`).
