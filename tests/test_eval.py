@@ -86,3 +86,30 @@ def test_error_analysis_errors_on_missing_prediction(tmp_path):
     preds.write_text("claim_id,decision,rule_id,reason\n")
     with pytest.raises(run_eval.EvalError, match="no prediction"):
         error_analysis.join_rows([{"claim_id": "c9", "expected_decision": "approve"}], preds)
+
+
+def test_run_eval_no_key_mode(tmp_path, monkeypatch) -> None:
+    from eval import run_eval
+
+    bill_file = tmp_path / "bill.txt"
+    bill_file.write_text(
+        "Vendor: Udupi\nBill No: U-1\nDate: 2026-12-10\nGSTIN: 29ABCDE1234F1Z5\nLunch\nGrand Total: Rs 400.00",
+        encoding="utf-8",
+    )
+    split_file = tmp_path / "dev.jsonl"
+    split_file.write_text(
+        '{"claim_id":"CLM-T1","category":"meal","employee_id":"EMP001","grade":"L2",'
+        '"trip_purpose":"Client meeting","travel_start":"2026-12-10","travel_end":"2026-12-12",'
+        '"bill_file":"bill.txt","expected_decision":"approve","expected_rule_id":"R01"}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(run_eval, "ROOT", tmp_path)
+    monkeypatch.setattr(run_eval, "SPLIT_DIR", tmp_path)
+    monkeypatch.setattr(run_eval, "RESULT_DIR", tmp_path / "results")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    rc = run_eval.main(["--split", "dev", "--no-key"])
+    assert rc == 0
+    assert (tmp_path / "results" / "dev_pipeline.csv").exists()
+    assert (tmp_path / "results" / "dev_report.json").exists()
