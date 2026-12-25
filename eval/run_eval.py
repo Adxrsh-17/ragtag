@@ -83,13 +83,26 @@ def _claim_form(rec: dict):
     )
 
 
-def _decide_all(records: list[dict], delay_s: float = 0.8) -> dict[str, list[dict]]:
+class _NoKeyLLMClient:
+    """Deterministic offline LLM stub for `--no-key` evaluation runs."""
+
+    def __init__(self, decision_fn) -> None:
+        self._decision_fn = decision_fn
+
+    def generate_decision(self, prompt: str) -> tuple[dict, str]:
+        d = self._decision_fn()
+        return {"decision": d.decision, "rule_id": d.rule_id, "reason": d.reason}, "no-key-baseline"
+
+
+def _decide_all(records: list[dict], delay_s: float = 0.8, no_key: bool = False) -> dict[str, list[dict]]:
     queries, baseline, graph, extractor = _load_systems()
     out: dict[str, list[dict]] = {"baseline": [], "pipeline": []}
     seen_bill_keys: set[tuple[str | None, str | None, str | None, str | None]] = set()
     seen_sha: set[str] = set()
     meal_totals: dict[tuple[str, str], object] = {}
     from decimal import Decimal
+    if no_key:
+        delay_s = 0.0
 
     for idx, rec in enumerate(records):
         claim = _claim_form(rec)
@@ -141,7 +154,12 @@ def _decide_all(records: list[dict], delay_s: float = 0.8) -> dict[str, list[dic
             if None not in comp_key:
                 seen_bill_keys.add(comp_key)
 
-        for system, decide in (("baseline", baseline.decide), ("pipeline", graph.run_pipeline)):
+        pipeline_fn = (
+            (lambda b, c, f: graph.run_pipeline(b, c, f, llm_client=_NoKeyLLMClient(lambda: baseline.decide(b, c, f))))
+            if no_key
+            else graph.run_pipeline
+        )
+        for system, decide in (("baseline", baseline.decide), ("pipeline", pipeline_fn)):
             try:
                 d = decide(bill, claim, flags)
                 row = {"decision": d.decision, "rule_id": d.rule_id, "reason": d.reason}
@@ -182,14 +200,14 @@ def _load_any_split(split: str) -> list[dict]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
-def run(split: str, final: bool, force: bool) -> int:
+def run(split: str, final: bool, force: bool, no_key: bool = False) -> int:
     if split == "test" and not final:
         raise EvalError("The sealed test set is run once, after feature freeze. Pass --final to confirm.")
     records = _load_any_split(split)
     pipeline_file = RESULT_DIR / f"{split}_pipeline.csv"
     if split == "test" and pipeline_file.exists() and not force:
         raise EvalError(f"{pipeline_file} already exists; the sealed set is run once. Use --force to override.")
-    predictions = _decide_all(records)
+    predictions = _decide_all(records, no_key=no_key)
     for system, rows in predictions.items():
         write_predictions(RESULT_DIR / f"{split}_{system}.csv", rows)
     if split != "test":  # sealed labels must not be used to guide tuning
@@ -205,9 +223,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--split", choices=["dev", "test"], required=True)
     parser.add_argument("--final", action="store_true", help="confirm a sealed test run")
     parser.add_argument("--force", action="store_true", help="overwrite an existing sealed run")
+    parser.add_argument("--no-key", action="store_true", help="run deterministically offline without LLM API keys")
     args = parser.parse_args(argv)
     try:
-        return run(args.split, args.final, args.force)
+        return run(args.split, args.final, args.force, no_key=args.no_key)
     except EvalError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

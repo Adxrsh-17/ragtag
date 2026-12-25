@@ -179,14 +179,18 @@ class ClaimHarness:
                 )
             }
 
-        # 2. Missing or unreadable critical bill fields -> fail closed to needs_more_info
+        # 2. Missing, non-positive, or unreadable critical bill fields -> fail closed to needs_more_info
         critical_missing = [f for f in ("vendor", "bill_date", "amount") if f in bill.missing_fields]
         unreadable_warnings = [
             w for w in ("unclear_total", "conflicting_totals", "unreadable_scanned_pdf", "empty_bill_text")
             if w in bill.extraction_warnings
         ]
-        if critical_missing or unreadable_warnings:
-            details = ", ".join(critical_missing + unreadable_warnings)
+        non_positive_amount = bill.amount is not None and bill.amount <= Decimal("0")
+        if critical_missing or unreadable_warnings or non_positive_amount:
+            details_parts = list(critical_missing + unreadable_warnings)
+            if non_positive_amount:
+                details_parts.append("non_positive_amount")
+            details = ", ".join(details_parts)
             return {
                 "final_decision": ClaimDecision(
                     claim_id=claim.claim_id,
@@ -426,7 +430,12 @@ class ClaimHarness:
         }
 
 
-def run_pipeline(bill: ExtractedBill, claim: ClaimForm, flags: SQLFlags) -> ClaimDecision:
+def run_pipeline(
+    bill: ExtractedBill,
+    claim: ClaimForm,
+    flags: SQLFlags,
+    llm_client: LLMClient | None = None,
+) -> ClaimDecision:
     """Entrypoint expected by `backend.api.services` and `eval.run_eval`."""
     import os
     from pathlib import Path
@@ -453,5 +462,5 @@ def run_pipeline(bill: ExtractedBill, claim: ClaimForm, flags: SQLFlags) -> Clai
         rules = parse_policy_markdown(Path("data/policy.md").read_text(encoding="utf-8"))
         retriever = InMemoryHybridRetriever(rules)
 
-    harness = ClaimHarness(retriever=retriever)
+    harness = ClaimHarness(retriever=retriever, llm_client=llm_client)
     return harness.evaluate(claim, bill, flags)
