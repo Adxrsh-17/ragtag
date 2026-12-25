@@ -25,6 +25,7 @@ All errors share one shape and never include a stack trace:
 The SHA comes from the `GIT_SHA` env var (set as a build arg in Docker) or `git rev-parse HEAD`.
 
 ## `POST /policy/ingest`
+Requires `X-Admin-Key` header matching `ADMIN_API_KEY` (returns `401 admin_key_required` if missing, invalid, or unset).
 `multipart/form-data` with `file` (`.md`, `.txt` or `.pdf`, within `MAX_BILL_BYTES`).
 `201 {"policy_version":2,"sha256":"…","rule_count":17,"activated":true}`
 
