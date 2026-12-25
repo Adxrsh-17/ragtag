@@ -475,3 +475,22 @@ def test_hotel_limit_is_per_night_not_total_bill() -> None:
     res_over = harness.evaluate(claim, two_nights_over, SQLFlags(prior_approval_present=False))
     assert res_over.decision == "needs_more_info"
     assert res_over.rule_id == "R03"
+
+
+def test_hotel_unknown_nights_returns_needs_more_info() -> None:
+    rules = parse_policy_markdown(SAMPLE_POLICY)
+    claim = _sample_claim()  # 2026-12-10 to 2026-12-12 (2-day trip, but bill omits night count)
+    harness = ClaimHarness(retriever=InMemoryHybridRetriever(rules), llm_client=_StubLLMClient([]))
+
+    unknown_nights = ExtractedBill(
+        vendor="Grand Hotel",
+        bill_number="H-UNK",
+        bill_date=date(2026, 12, 10),
+        amount=Decimal("6000.00"),
+        category="hotel",
+        gst_number="29ABCDE1234F1Z5",
+        raw_text="Grand Hotel\nRoom Stay\nGrand Total: Rs 6000.00",
+    )
+    res = harness.evaluate(claim, unknown_nights, SQLFlags(prior_approval_present=False))
+    assert res.decision == "needs_more_info"
+    assert res.rule_id == "R03"

@@ -223,34 +223,49 @@ class ClaimHarness:
                 )
             }
 
-        # 4. Hotel > ₹4,000 per night without prior approval
+        # 4. Hotel > ₹4,000 per night without prior approval (or unknown night count above ₹4,000)
         if (
             bill.category == "hotel"
             and bill.amount is not None
             and not sql_flags.prior_approval_present
         ):
             nights_match = re.search(r"\b(\d+)\s*[-\s]*nights?\b", bill.raw_text or "", re.IGNORECASE)
-            if nights_match and int(nights_match.group(1)) > 0:
-                nights = int(nights_match.group(1))
+            if not nights_match or int(nights_match.group(1)) <= 0:
+                if bill.amount > Decimal("4000"):
+                    return {
+                        "final_decision": ClaimDecision(
+                            claim_id=claim.claim_id,
+                            decision="needs_more_info",
+                            rule_id=self.hotel_approval_rule_id,
+                            reason=(
+                                "Hotel bill does not specify number of nights; cannot verify "
+                                "₹4,000 per-night limit without prior approval."
+                            ),
+                            model_version="sql-guardrail",
+                            sql_flags=sql_flags,
+                            retrieved_rules=[self.hotel_approval_rule_id],
+                            verified=True,
+                        )
+                    }
             else:
-                nights = max(1, (claim.travel_end - claim.travel_start).days)
-            per_night = bill.amount / Decimal(nights)
-            if per_night > Decimal("4000"):
-                return {
-                    "final_decision": ClaimDecision(
-                        claim_id=claim.claim_id,
-                        decision="needs_more_info",
-                        rule_id=self.hotel_approval_rule_id,
-                        reason=(
-                            f"Hotel claim (₹{per_night:.2f}/night over {nights} night(s)) "
-                            "exceeds ₹4,000 per night and lacks prior approval."
-                        ),
-                        model_version="sql-guardrail",
-                        sql_flags=sql_flags,
-                        retrieved_rules=[self.hotel_approval_rule_id],
-                        verified=True,
-                    )
-                }
+                nights = int(nights_match.group(1))
+                per_night = bill.amount / Decimal(nights)
+                if per_night > Decimal("4000"):
+                    return {
+                        "final_decision": ClaimDecision(
+                            claim_id=claim.claim_id,
+                            decision="needs_more_info",
+                            rule_id=self.hotel_approval_rule_id,
+                            reason=(
+                                f"Hotel claim (₹{per_night:.2f}/night over {nights} night(s)) "
+                                "exceeds ₹4,000 per night and lacks prior approval."
+                            ),
+                            model_version="sql-guardrail",
+                            sql_flags=sql_flags,
+                            retrieved_rules=[self.hotel_approval_rule_id],
+                            verified=True,
+                        )
+                    }
 
         return {}
 
